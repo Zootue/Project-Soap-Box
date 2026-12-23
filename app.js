@@ -682,12 +682,27 @@
         var done = b.status === 'done', ready = readyDate(b) <= t;
         return '<div class="row' + (done ? ' done' : '') + '"><a class="main" href="#batch-' + esc(b.id) + '" style="padding:0;border:0;min-height:0;display:block"><div>' + esc(b.name || b.recipeName) + ' ' + (ready && !done ? '<span class="badge">Ready</span>' : '') + '</div>' +
           '<div class="sub">Made ' + niceDate(b.date) + ' · Ready ' + niceDate(readyDate(b)) + ' · ' + (b.bars ? b.bars + ' bars' : 'bars not entered') + '</div></a>' +
-          '<button class="btn sm" data-done="' + esc(b.id) + '">' + (done ? 'Undo done' : 'Done') + '</button></div>';
+          '<button class="btn sm" data-done="' + esc(b.id) + '">' + (done ? 'Undo done' : 'Done') + '</button><button class="x" data-del="' + esc(b.id) + '" aria-label="Delete ' + esc(b.name || b.recipeName) + ', made ' + niceDate(b.date) + '" title="Delete">×</button></div><div data-ask="' + esc(b.id) + '"></div>';
       }).join('') + '</div>' : '<div class="empty">No batches yet. Open a recipe and tap Log batch.</div>';
       $$('[data-done]').forEach(function (btn) { btn.onclick = function () { var b = batch(btn.dataset.done); b.status = b.status === 'done' ? 'active' : 'done'; save(); draw(); }; });
+      $$('[data-del]').forEach(function (x) {
+        var box = $('[data-ask="' + x.dataset.del + '"]');
+        x.onclick = function () {
+          $$('[data-ask]').forEach(function (b) { b.innerHTML = ''; });
+          askDeleteBatch(box, x.dataset.del, function () { box.innerHTML = ''; x.focus(); });
+        };
+      });
     }
     $('#sd').onchange = function () { showDone = this.checked; draw(); };
     draw();
+  }
+  function askDeleteBatch(box, id, onKeep) {
+    var b = batch(id);
+    askDelete(box, b.name || b.recipeName, 'Made ' + niceDate(b.date) + '. Its bar count, weights, notes and packaging go with it.' + (recipe(b.recipeId) ? ' The recipe stays.' : ''), 'Keep batch', onKeep, function () {
+      S.batches = S.batches.filter(function (x) { return x.id !== id; });
+      if (ps.pick === 'b:' + id) ps.pick = '';
+      save(); go('batches');
+    });
   }
   function renderBatch(id) {
     var b = batch(id); if (!b) { main.innerHTML = '<div class="empty">Batch not found.</div>'; return; }
@@ -698,7 +713,8 @@
       '<div>Mold</div><div>' + (m ? esc(m.name) : '—') + '</div>' + (b.recipeWaterRatio != null && Math.abs(b.snapshot.waterRatio - b.recipeWaterRatio) > 1e-9 ? '<div>Water : lye <span class="lbl">changed for this batch</span></div><div>' + trim(b.snapshot.waterRatio, 2) + ' : 1 <span class="lbl">(recipe ' + trim(b.recipeWaterRatio, 2) + ')</span></div>' : '') + '</div><div class="f2" style="margin-top:10px"><div><label for="bb">Number of bars</label><input id="bb" type="number" inputmode="numeric" min="0" step="1" value="' + (b.bars || '') + '" placeholder="Enter after cutting"></div>' +
       '<div><label for="bcw">Cured weight (' + U() + ')</label><input id="bcw" type="number" inputmode="decimal" min="0" step="any" value="' + (b.curedOz ? trim(toU(b.curedOz), E.DECIMALS[U()]) : '') + '" placeholder="Weigh after cure"></div></div>' +
       (b.notes ? '<p style="margin:8px 0 0;white-space:pre-wrap">' + esc(b.notes) + '</p>' : '') + '</div>' +
-      '<div class="card"><h2>Packaging</h2><div id="bpk"></div></div><div id="rv"></div>';
+      '<div class="card"><h2>Packaging</h2><div id="bpk"></div></div><div id="rv"></div><div id="b-delbox"></div><button class="btn del" id="b-del">Delete batch</button>';
+    $('#b-del').onclick = function () { var x = this; x.hidden = true; askDeleteBatch($('#b-delbox'), id, function () { $('#b-delbox').innerHTML = ''; x.hidden = false; x.focus(); }); };
     b.packaging = b.packaging || [];
     bindPackRows($('#bpk'), b.packaging, save);
     $('#bb').oninput = function () { b.bars = parseInt(this.value, 10) || 0; save(); };
