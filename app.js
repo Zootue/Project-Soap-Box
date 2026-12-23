@@ -391,8 +391,8 @@
   }
   function renderEditor(id) {
     if (!draft || draft.id !== id) {
-      draft = id ? JSON.parse(JSON.stringify(recipe(id))) : newDraft();
       if (id && !recipe(id)) { main.innerHTML = '<div class="empty">Recipe not found.</div>'; return; }
+      draft = id ? JSON.parse(JSON.stringify(recipe(id))) : newDraft();
     }
     var d = draft;
     main.innerHTML = '<h1>' + (id ? 'Edit recipe' : 'Build a Recipe') + '</h1>' +
@@ -410,6 +410,7 @@
       '<div id="e-adds"></div><button class="btn sm" id="e-addadd">+ Add additive</button></div>' +
       '<div class="card"><label for="e-notes">Notes</label><textarea id="e-notes">' + esc(d.notes) + '</textarea></div>' +
       '<div class="card"><h2>Soap bar quality</h2><div id="e-q"></div></div>' +
+      (id ? '<div id="e-delbox"></div>' : '') +
       '<div class="savebar"><span class="msg" id="e-msg"></span><button class="btn" id="e-cancel">Cancel</button><button class="btn p" id="e-save">Save</button></div>';
 
     $('#e-name').oninput = function () { d.name = this.value; live(); };
@@ -430,11 +431,38 @@
       var rec = JSON.parse(JSON.stringify(d));
       rec.oils = rec.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; });
       rec.additives = rec.additives.filter(function (a) { return a.addId; }).map(function (a) { return { addId: a.addId, rate: num(a.rate), rateUnit: a.rateUnit, instructions: a.instructions || '' }; });
-      if (!rec.id) { rec.id = nextId('R', S.recipes); S.recipes.push(rec); }
+      if (!rec.id) { rec.id = nextRecipeId(); S.recipes.push(rec); }
       else S.recipes[S.recipes.indexOf(recipe(rec.id))] = rec;
       save(); draft = null; go('recipe-' + rec.id);
     };
+    if (id) drawDelete(id);
     drawOils(); drawAdds(); live();
+  }
+  // A deleted recipe's id stays taken while batches still point to it, so a new recipe never inherits them.
+  function nextRecipeId() {
+    return nextId('R', S.recipes.concat(S.batches.map(function (b) { return { id: b.recipeId }; })));
+  }
+  function deleteRecipe(id) {
+    S.recipes = S.recipes.filter(function (r) { return r.id !== id; });
+    S.pins = S.pins.filter(function (p) { return p !== id; });
+    if (S.lastOpened === id) S.lastOpened = null;
+    if (ps.pick === 'r:' + id) ps.pick = '';
+    save();
+  }
+  // Delete button at the bottom of the Edit page. It asks before deleting.
+  function drawDelete(id) {
+    var box = $('#e-delbox');
+    box.innerHTML = '<button class="btn del" id="e-del">Delete recipe</button>';
+    $('#e-del').onclick = function () {
+      var n = S.batches.filter(function (b) { return b.recipeId === id; }).length;
+      box.innerHTML = '<div class="card" role="group" aria-labelledby="e-delq"><p id="e-delq" style="margin:0 0 10px"><b>Delete ' + esc(recipe(id).name) + '?</b> This can\'t be undone in the app.' +
+        (n ? ' Its ' + (n === 1 ? 'logged batch' : n + ' logged batches') + ' will stay on the Batches page.' : '') + '</p>' +
+        '<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" id="e-delno">Keep recipe</button><button class="btn del" id="e-delyes">Yes, delete</button></div></div>';
+      $('#e-delno').onclick = function () { drawDelete(id); $('#e-del').focus(); };
+      $('#e-delyes').onclick = function () { deleteRecipe(id); draft = null; go('recipes'); };
+      $('#e-delno').focus();
+      box.scrollIntoView({ block: 'center' });
+    };
   }
 
   function typeahead(input, items, onPick) {
