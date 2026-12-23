@@ -125,7 +125,7 @@
   // Coming back to the app: pick up changes made on another device.
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' || !S || saving || pendingOps().length) return;
-    if (/^(edit-|build|log-)/.test(location.hash.slice(1))) return;
+    if (/^(edit-|build|log-|editbatch-)/.test(location.hash.slice(1))) return;
     loadData().then(route).catch(function () { });
   });
 
@@ -206,6 +206,7 @@
     if ((m = h.match(/^recipe-(\w+)$/))) { top = 'recipes'; renderRecipe(m[1]); }
     else if ((m = h.match(/^edit-(\w+)$/))) { top = 'recipes'; renderEditor(m[1]); }
     else if ((m = h.match(/^log-(\w+)$/))) { top = 'batches'; renderLog(m[1]); }
+    else if ((m = h.match(/^editbatch-(\w+)$/))) { top = 'batches'; renderEditBatch(m[1]); }
     else if ((m = h.match(/^batch-(\w+)$/))) { top = 'batches'; renderBatch(m[1]); }
     else if ((m = h.match(/^oil-(\w+)$/))) { top = 'oils'; renderOil(m[1]); }
     else if ((m = h.match(/^additive-(\w+)$/))) { top = 'additives'; renderAdditive(m[1]); }
@@ -569,49 +570,67 @@
     $('#e-save').disabled = msgs.length > 0;
   }
 
-  /* ---------- log batch ---------- */
+  /* ---------- log batch, edit batch ---------- */
   function renderLog(rid) {
     var r = recipe(rid); if (!r) { main.innerHTML = '<div class="empty">Recipe not found.</div>'; return; }
-    var b = { name: r.name, date: todayStr(), oilOz: r.oilWeightOz, ratio: r.waterRatio, moldId: '', bars: '', notes: '', packaging: [] };
-    main.innerHTML = '<h1>Log batch</h1><p class="muted" style="margin:-6px 0 12px">' + esc(r.name) + '</p>' +
+    batchForm(r, null);
+  }
+  function renderEditBatch(id) {
+    var b = batch(id); if (!b || !b.snapshot) { main.innerHTML = '<div class="empty">Batch not found.</div>'; return; }
+    batchForm(b.snapshot, b);
+  }
+  // One form for a new batch (old = null) and for correcting a logged one. When editing, r is the
+  // recipe as it was saved with the batch, so later recipe changes don't leak into it.
+  function batchForm(r, old) {
+    var recipeRatio = old ? (old.recipeWaterRatio != null ? old.recipeWaterRatio : r.waterRatio) : r.waterRatio;
+    var cure = old ? old.cureDays : cureOf(r);
+    var b = old ? { name: old.name || old.recipeName, date: old.date, oilOz: old.oilOz, ratio: r.waterRatio, moldId: old.moldId, bars: old.bars || '', notes: old.notes || '', packaging: JSON.parse(JSON.stringify(old.packaging || [])) }
+      : { name: r.name, date: todayStr(), oilOz: r.oilWeightOz, ratio: r.waterRatio, moldId: '', bars: '', notes: '', packaging: [] };
+    main.innerHTML = '<h1>' + (old ? 'Edit batch' : 'Log batch') + '</h1><p class="muted" style="margin:-6px 0 12px">' + esc(r.name) + '</p>' +
       '<div class="card"><div class="f"><label for="b-name">Batch name <span class="muted">(add "test" for a test batch)</span></label><input id="b-name" value="' + esc(b.name) + '"></div>' +
       '<div class="f2 f"><div><label for="b-date">Date made</label><input id="b-date" type="date" value="' + b.date + '"></div>' +
       '<div><label for="b-w">Batch size (oil weight, ' + U() + ')</label><input id="b-w" type="number" inputmode="decimal" step="any" min="0" value="' + trim(toU(b.oilOz), E.DECIMALS[U()]) + '"></div></div>' +
       '<div class="f"><label for="b-ratio">Water : lye ratio <span class="muted">(this batch only)</span></label><div style="display:flex;gap:6px;align-items:center"><input id="b-ratio" type="number" inputmode="decimal" step="any" min="0" value="' + trim(b.ratio, 4) + '" style="max-width:110px"><span>: 1</span></div><div class="amt" id="b-rnote"></div></div>' +
-      '<div class="f2 f"><div><label for="b-mold">Mold</label><select id="b-mold"><option value="">' + (S.molds.length ? 'Pick a mold' : 'No molds yet') + '</option>' + S.molds.map(function (m) { return '<option value="' + esc(m.id) + '">' + esc(m.name) + '</option>'; }).join('') + '</select></div>' +
+      '<div class="f2 f"><div><label for="b-mold">Mold</label><select id="b-mold"><option value="">' + (S.molds.length ? 'Pick a mold' : 'No molds yet') + '</option>' + S.molds.map(function (m) { return '<option value="' + esc(m.id) + '"' + (m.id === b.moldId ? ' selected' : '') + '>' + esc(m.name) + '</option>'; }).join('') + '</select></div>' +
       '<div><label for="b-bars">Number of bars <span class="muted">(or enter after cutting)</span></label><input id="b-bars" type="number" inputmode="numeric" min="0" step="1" value="' + esc(b.bars) + '"></div></div>' +
       (S.molds.length ? '' : '<p class="lbl" style="margin:-4px 0 10px">Add molds on the <a href="#molds">Molds</a> page.</p>') +
-      '<div class="f" style="margin:0"><label for="b-notes">Notes</label><textarea id="b-notes"></textarea></div></div>' +
+      '<div class="f" style="margin:0"><label for="b-notes">Notes</label><textarea id="b-notes">' + esc(b.notes) + '</textarea></div></div>' +
       '<div class="card"><h2>Packaging</h2><div id="b-pack"></div></div>' +
       '<div class="card"><div class="kv"><div>Cure-ready date</div><div id="b-ready"></div></div></div>' +
       '<p class="lbl">Amounts for this batch</p><div id="b-amts"></div>' +
-      '<div class="savebar"><button class="btn" id="b-cancel">Cancel</button><button class="btn p" id="b-save">Save batch</button></div>';
+      '<div class="savebar"><button class="btn" id="b-cancel">Cancel</button><button class="btn p" id="b-save">' + (old ? 'Save changes' : 'Save batch') + '</button></div>';
     function draw() {
-      $('#b-ready').textContent = b.date ? niceDate(addDays(b.date, cureOf(r))) + ' (' + (cureOf(r)) + ' days)' : '';
+      $('#b-ready').textContent = b.date ? niceDate(addDays(b.date, cure)) + ' (' + cure + ' days)' : '';
       var rr = JSON.parse(JSON.stringify(r)); rr.waterRatio = b.ratio;
-      var changed = Math.abs(b.ratio - r.waterRatio) > 1e-9;
-      $('#b-rnote').textContent = changed ? 'Recipe uses ' + trim(r.waterRatio, 2) + ' : 1. The saved recipe will not change.' : '';
+      var changed = Math.abs(b.ratio - recipeRatio) > 1e-9;
+      $('#b-rnote').textContent = changed ? 'Recipe uses ' + trim(recipeRatio, 2) + ' : 1. The saved recipe will not change.' : '';
       $('#b-amts').innerHTML = b.oilOz > 0 && b.ratio > 0 ? normalView(rr, b.oilOz) : '<div class="empty">Enter a batch size and water : lye ratio.</div>';
+      $('#b-save').disabled = !(b.date && b.oilOz > 0 && b.ratio > 0);
     }
     $('#b-date').oninput = function () { b.date = this.value; draw(); };
     $('#b-w').oninput = function () { b.oilOz = fromU(num(this.value)); draw(); };
     $('#b-name').oninput = function () { b.name = this.value; };
     $('#b-ratio').oninput = function () { b.ratio = num(this.value); draw(); };
-    $('#b-mold').onchange = function () { b.moldId = this.value; var m = mold(b.moldId); if (m) { b.bars = m.bars; $('#b-bars').value = m.bars; } };
+    $('#b-mold').onchange = function () {
+      // The mold fills in the bar count, but never over a count the person entered on a logged batch.
+      var was = mold(b.moldId), counted = old && num(b.bars) > 0 && !(was && num(b.bars) === was.bars);
+      b.moldId = this.value; var m = mold(b.moldId); if (m && !counted) { b.bars = m.bars; $('#b-bars').value = m.bars; }
+    };
     $('#b-bars').oninput = function () { b.bars = this.value; };
     $('#b-notes').oninput = function () { b.notes = this.value; };
     bindPackRows($('#b-pack'), b.packaging, function () { });
-    $('#b-cancel').onclick = function () { go('recipe-' + rid); };
+    $('#b-cancel').onclick = function () { go(old ? 'batch-' + old.id : 'recipe-' + r.id); };
     $('#b-save').onclick = function () {
       if (!b.date || !(b.oilOz > 0) || !(b.ratio > 0)) return;
       var snap = JSON.parse(JSON.stringify(r)); snap.waterRatio = b.ratio;
       var c = calc(snap, b.oilOz);
-      S.batches.push({
-        id: nextId('B', S.batches), name: b.name.trim() || r.name, recipeId: r.id, recipeName: r.name, recipeWaterRatio: r.waterRatio, date: b.date, oilOz: b.oilOz, moldId: b.moldId,
-        bars: parseInt(b.bars, 10) || 0, notes: b.notes, cureDays: cureOf(r), status: 'active',
+      var v = {
+        name: b.name.trim() || (old ? old.recipeName : r.name), date: b.date, oilOz: b.oilOz, moldId: b.moldId, bars: parseInt(b.bars, 10) || 0, notes: b.notes,
         packaging: b.packaging.filter(function (x) { return x.packId; }),
         snapshot: snap, calculated: { lye: c.lye, water: c.water, fragrance: c.fragrance }
-      });
+      };
+      if (old) { Object.assign(old, v); save(); go('batch-' + old.id); return; }
+      S.batches.push(Object.assign({ id: nextId('B', S.batches), recipeId: r.id, recipeName: r.name, recipeWaterRatio: r.waterRatio, cureDays: cure, status: 'active' }, v));
       save(); go('batches');
     };
     draw();
@@ -641,7 +660,7 @@
     var b = batch(id); if (!b) { main.innerHTML = '<div class="empty">Batch not found.</div>'; return; }
     var r = b.snapshot, m = mold(b.moldId), mode = 'normal';
     main.innerHTML = '<h1>' + esc(b.name || b.recipeName) + '</h1>' + (b.name && b.name !== b.recipeName ? '<p class="muted" style="margin:-6px 0 12px">Recipe: ' + esc(b.recipeName) + '</p>' : '') +
-      '<div class="tabs4" style="grid-template-columns:repeat(2,minmax(0,1fr))"><button class="btn on" data-m="normal">Normal</button><button class="btn" data-m="details">Details</button></div>' +
+      '<div class="tabs4" style="grid-template-columns:repeat(3,minmax(0,1fr))"><button class="btn on" data-m="normal">Normal</button><button class="btn" data-m="details">Details</button><a class="btn" href="#editbatch-' + esc(b.id) + '">Edit</a></div>' +
       '<div class="card"><div class="kv"><div>Date made</div><div>' + niceDate(b.date) + '</div><div>Cure-ready</div><div>' + niceDate(readyDate(b)) + '</div>' +
       '<div>Mold</div><div>' + (m ? esc(m.name) : '—') + '</div>' + (b.recipeWaterRatio != null && Math.abs(b.snapshot.waterRatio - b.recipeWaterRatio) > 1e-9 ? '<div>Water : lye <span class="lbl">changed for this batch</span></div><div>' + trim(b.snapshot.waterRatio, 2) + ' : 1 <span class="lbl">(recipe ' + trim(b.recipeWaterRatio, 2) + ')</span></div>' : '') + '</div><div class="f2" style="margin-top:10px"><div><label for="bb">Number of bars</label><input id="bb" type="number" inputmode="numeric" min="0" step="1" value="' + (b.bars || '') + '" placeholder="Enter after cutting"></div>' +
       '<div><label for="bcw">Cured weight (' + U() + ')</label><input id="bcw" type="number" inputmode="decimal" min="0" step="any" value="' + (b.curedOz ? trim(toU(b.curedOz), E.DECIMALS[U()]) : '') + '" placeholder="Weigh after cure"></div></div>' +
