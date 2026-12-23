@@ -28,6 +28,7 @@
   var API = window.SOAP_API_URL;
   var TOKEN_KEY = 'soapKitchen.token', LAST_KEY = 'soapKitchen.lastOpened';
   var OILS = [], OIL = {}, OIL_ITEMS = [];
+  var canSaveUsual = false; // false until the Sheet's script is the version that stores usual amounts
   var S = null, synced = {}, saveTimer = null, saving = false, saveFailed = false;
   function setOils(list) {
     OILS = list; OIL = {};
@@ -58,6 +59,8 @@
     (r.additives || []).forEach(function (a) {
       if (a.rate == null && a.legacyAmount != null) { a.rate = a.legacyAmount / (r.oilWeightOz / 16); }
       delete a.legacyAmount;
+      // No amount entered: an empty set amount, so the recipe shows only the note.
+      if (!(num(a.rate) > 0)) { a.rate = null; a.rateUnit = setUnit(unitOf(a)); }
     });
   }
   // Every record that is saved to the Sheet, keyed "collection|id".
@@ -78,6 +81,7 @@
       setOils(d.oils);
       d.recipes.forEach(normalizeLegacy);
       S = { settings: d.settings, recipes: d.recipes, additives: d.additives, pricing: d.pricing, packaging: d.packaging, molds: d.molds, batches: d.batches, pins: d.pins, oilPrices: {} };
+      canSaveUsual = !!(d.features && d.features.additiveUsual);
       try { S.lastOpened = localStorage.getItem(LAST_KEY); } catch (e) { S.lastOpened = null; }
       synced = records();
     });
@@ -125,12 +129,14 @@
   // Coming back to the app: pick up changes made on another device.
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' || !S || saving || pendingOps().length) return;
-    if (/^(edit-|build|log-|editbatch-)/.test(location.hash.slice(1))) return;
+    if (/^(edit-|copy-|build|log-|editbatch-)/.test(location.hash.slice(1))) return;
     loadData().then(route).catch(function () { });
   });
 
   function recipe(id) { return S.recipes.filter(function (r) { return r.id === id; })[0]; }
   function additive(id) { return S.additives.filter(function (a) { return a.id === id; })[0]; }
+  // The additive behind a recipe or batch line. A batch keeps the name of one deleted since.
+  function addInfo(a) { return additive(a.addId) || { name: a.name || '?' }; }
   function mold(id) { return S.molds.filter(function (m) { return m.id === id; })[0]; }
   function batch(id) { return S.batches.filter(function (b) { return b.id === id; })[0]; }
   // Next id in a list, padded like the ids already there (R0001, AD016, …).
@@ -158,18 +164,23 @@
   }
   function calc(r, oilOz) { return E.calculate(engineInput(r, oilOz == null ? r.oilWeightOz : oilOz)); }
 
-  // Additive amount for a batch. rate is per lb of oils, in rateUnit (oz, g, tsp, Tbsp).
+  // Additive amounts. rateUnit 'oz' means rate is per lb of oils; 'set oz' means rate is a set
+  // amount for the whole recipe, shown as typed and never scaled.
+  function isSet(a) { return /^set /.test(a.rateUnit || ''); }
+  function unitOf(a) { return String(a.rateUnit || '').replace(/^set /, '') || 'oz'; }
+  function setUnit(u) { return 'set ' + u; }
   function addAmount(a, oilOz) {
-    var lb = oilOz / 16, v = num(a.rate) * lb;
-    if (a.rateUnit === 'oz') return { oz: v, text: fmtW(v) };
-    if (a.rateUnit === 'g') { var oz = E.convert(v, 'g', 'oz'); return { oz: oz, text: fmtW(oz) }; }
-    return { oz: null, text: trim(v, 2) + ' ' + a.rateUnit };
+    if (!(num(a.rate) > 0)) return { oz: null, text: '' };
+    var u = unitOf(a), v = isSet(a) ? num(a.rate) : num(a.rate) * oilOz / 16;
+    var oz = u === 'oz' ? v : u === 'g' ? E.convert(v, 'g', 'oz') : null;
+    if (isSet(a)) return { oz: oz, text: trim(v, 4) + ' ' + u };
+    return { oz: oz, text: oz != null ? fmtW(oz) : trim(v, 2) + ' ' + u };
   }
   function filterShape(r) {
     return {
       name: r.name, key_phrase: r.keyPhrase, notes: r.notes, fragrance_ratio: r.fragranceRatio,
       oils: r.oils.map(function (l) { return { name: (OIL[l.oilId] || {}).name || '' }; }),
-      additives: r.additives.map(function (a) { var d = additive(a.addId) || {}; return { name: d.name || '', type: d.type || '', instructions: a.instructions }; })
+      additives: r.additives.map(function (a) { var d = addInfo(a); return { name: d.name || '', type: d.type || '', instructions: a.instructions }; })
     };
   }
 
@@ -192,7 +203,7 @@
   }
 
   /* ---------- router ---------- */
-  var MENU = [['home', 'Home'], ['recipes', 'Recipes'], ['build', 'Build a Recipe'], ['oils', 'Oils'], ['additives', 'Additives'], ['packaging', 'Packaging'], ['molds', 'Molds'], ['batches', 'Batches'], ['pricing', 'Pricing'], ['settings', 'Settings']];
+  var MENU = [['home', 'Home'], ['recipes', 'Recipes'], ['oils', 'Oils'], ['additives', 'Additives'], ['packaging', 'Packaging'], ['molds', 'Molds'], ['batches', 'Batches'], ['pricing', 'Pricing'], ['settings', 'Settings']];
   var view = { mode: 'normal' };
   var draft = null;
 
@@ -202,9 +213,10 @@
     if (!S) { closeMenu(); renderSignin(); return; }
     if (h === 'signin') h = 'home';
     closeMenu();
-    var m, top = h;
+    var m, top = h === 'build' ? 'recipes' : h;
     if ((m = h.match(/^recipe-(\w+)$/))) { top = 'recipes'; renderRecipe(m[1]); }
     else if ((m = h.match(/^edit-(\w+)$/))) { top = 'recipes'; renderEditor(m[1]); }
+    else if ((m = h.match(/^copy-(\w+)$/))) { top = 'recipes'; renderEditor(null, m[1]); }
     else if ((m = h.match(/^log-(\w+)$/))) { top = 'batches'; renderLog(m[1]); }
     else if ((m = h.match(/^editbatch-(\w+)$/))) { top = 'batches'; renderEditBatch(m[1]); }
     else if ((m = h.match(/^batch-(\w+)$/))) { top = 'batches'; renderBatch(m[1]); }
@@ -213,7 +225,7 @@
     else if ((m = h.match(/^pack-(\w+)$/))) { top = 'packaging'; renderPack(m[1]); }
     else ({ home: renderHome, recipes: renderRecipes, build: function () { renderEditor(null); }, oils: renderOils, additives: renderAdditives, packaging: renderPackaging, molds: renderMolds, batches: renderBatches, pricing: renderPricing, settings: renderSettings, signin: renderSignin }[h] || renderHome)();
     $$('#menu a').forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + top); });
-    if (!/^(edit-|build)/.test(h)) draft = null;
+    if (!/^(edit-|copy-|build)/.test(h)) draft = null;
     window.scrollTo(0, 0);
   }
   function openMenu() { $('#menu').classList.add('open'); $('#scrim').classList.add('open'); }
@@ -307,6 +319,7 @@
       '<a class="btn" href="#edit-' + esc(id) + '">Edit</a><a class="btn" href="#log-' + esc(id) + '">Log batch</a></div>' +
       (r.keyPhrase ? '<p class="muted" style="margin:-4px 0 10px">' + esc(r.keyPhrase) + '</p>' : '') +
       (r.waterNote ? '<div class="note">' + esc(r.waterNote) + '</div>' : '') +
+      '<div class="topright"><a class="btn sm" href="#copy-' + esc(id) + '">Duplicate recipe</a></div>' +
       '<div id="rv"></div>';
     if (embedded) main.insertAdjacentHTML('beforeend', html); else main.innerHTML = html;
     function draw() {
@@ -345,8 +358,8 @@
   function additivesCard(r, oilOz) {
     if (!r.additives || !r.additives.length) return '';
     return '<div class="card"><h2>Additives</h2><table><tbody>' + r.additives.map(function (a) {
-      var d = additive(a.addId) || { name: '?' };
-      return '<tr><td>' + esc(d.name) + (a.instructions ? '<div class="sub muted" style="font-size:13px">' + esc(a.instructions) + '</div>' : '') + '</td><td class="n">' + esc(addAmount(a, oilOz).text) + '</td></tr>';
+      var fixed = isSet(a) && num(a.rate) > 0 && Math.abs(oilOz - r.oilWeightOz) > 0.001;
+      return '<tr><td>' + esc(addInfo(a).name) + (fixed ? '<div class="lbl">Set amount, not adjusted for this batch size</div>' : '') + (a.instructions ? '<div class="sub muted" style="font-size:13px">' + esc(a.instructions) + '</div>' : '') + '</td><td class="n">' + esc(addAmount(a, oilOz).text) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   }
   function notesCard(t) { return t ? '<div class="card"><h2>Notes</h2><div style="white-space:pre-wrap">' + esc(t) + '</div></div>' : ''; }
@@ -390,13 +403,17 @@
     var st = S.settings;
     return { id: null, name: '', keyPhrase: '', lyeType: st.lyeType, superfat: st.superfat, waterRatio: st.waterRatio, fragranceRatio: 0, oilWeightOz: 0, bars: null, barWeight: null, cureDays: st.cureDays || 42, notes: '', oils: [{ oilId: null, pct: '' }], additives: [] };
   }
-  function renderEditor(id) {
-    if (!draft || draft.id !== id) {
-      if (id && !recipe(id)) { main.innerHTML = '<div class="empty">Recipe not found.</div>'; return; }
-      draft = id ? JSON.parse(JSON.stringify(recipe(id))) : newDraft();
+  // copyFrom: start a new recipe from a copy of this one. Nothing is saved until Save.
+  function renderEditor(id, copyFrom) {
+    copyFrom = copyFrom || null;
+    if (!draft || draft.id !== id || (draft.copyFrom || null) !== copyFrom) {
+      if ((id || copyFrom) && !recipe(id || copyFrom)) { main.innerHTML = '<div class="empty">Recipe not found.</div>'; return; }
+      draft = id || copyFrom ? JSON.parse(JSON.stringify(recipe(id || copyFrom))) : newDraft();
+      if (copyFrom) { draft.id = null; draft.copyFrom = copyFrom; draft.name += ' copy'; }
     }
     var d = draft;
-    main.innerHTML = '<h1>' + (id ? 'Edit recipe' : 'Build a Recipe') + '</h1>' +
+    main.innerHTML = '<h1>' + (id ? 'Edit recipe' : copyFrom ? 'Duplicate recipe' : 'Build a Recipe') + '</h1>' +
+      (copyFrom ? '<p class="muted" style="margin:-6px 0 12px">A copy of ' + esc(recipe(copyFrom).name) + '. Give it a name and change what you like. The original stays as it is.</p>' : '') +
       '<div class="card"><div class="f"><label for="e-name">Recipe name</label><input id="e-name" value="' + esc(d.name) + '"></div>' +
       '<div class="f" style="margin:0"><label for="e-key">Key phrase <span class="muted">(shows in the Recipes list)</span></label><input id="e-key" value="' + esc(d.keyPhrase) + '" placeholder="e.g. gentle, unscented, for gifts"></div></div>' +
       '<div class="card"><div class="f2"><div><label for="e-w">Total oil weight (' + U() + ')</label><input id="e-w" type="number" inputmode="decimal" min="0" step="any" value="' + (d.oilWeightOz ? trim(toU(d.oilWeightOz), E.DECIMALS[U()]) : '') + '"></div>' +
@@ -425,19 +442,21 @@
     $('#e-fr').oninput = function () { d.fragranceRatio = num(this.value); live(); };
     $('#e-notes').oninput = function () { d.notes = this.value; };
     $('#e-addoil').onclick = function () { d.oils.push({ oilId: null, pct: '' }); drawOils(); live(); $$('#e-oils .oilrow input')[(d.oils.length - 1) * 2].focus(); };
-    $('#e-addadd').onclick = function () { d.additives.push({ addId: null, rate: '', rateUnit: 'oz', instructions: '' }); drawAdds(); live(); };
-    $('#e-cancel').onclick = function () { draft = null; go(id ? 'recipe-' + id : 'recipes'); };
+    $('#e-addadd').onclick = function () { d.additives.push({ addId: null, rate: '', rateUnit: setUnit('oz'), instructions: '' }); drawAdds(); live(); };
+    $('#e-cancel').onclick = function () { draft = null; go(id || copyFrom ? 'recipe-' + (id || copyFrom) : 'recipes'); };
     $('#e-save').onclick = function () {
       if (this.disabled) return;
       var rec = JSON.parse(JSON.stringify(d));
       rec.oils = rec.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; });
-      rec.additives = rec.additives.filter(function (a) { return a.addId; }).map(function (a) { return { addId: a.addId, rate: num(a.rate), rateUnit: a.rateUnit, instructions: a.instructions || '' }; });
+      rec.additives = rec.additives.filter(function (a) { return a.addId; }).map(function (a) { return { addId: a.addId, rate: num(a.rate) > 0 ? num(a.rate) : null, rateUnit: a.rateUnit, instructions: a.instructions || '' }; });
+      delete rec.copyFrom;
       if (!rec.id) { rec.id = nextRecipeId(); S.recipes.push(rec); }
       else S.recipes[S.recipes.indexOf(recipe(rec.id))] = rec;
       save(); draft = null; go('recipe-' + rec.id);
     };
     if (id) drawDelete(id);
     drawOils(); drawAdds(); live();
+    if (copyFrom) { $('#e-name').focus(); $('#e-name').select(); }
   }
   // A deleted recipe's id stays taken while batches still point to it, so a new recipe never inherits them.
   function nextRecipeId() {
@@ -456,14 +475,19 @@
     box.innerHTML = '<button class="btn del" id="e-del">Delete recipe</button>';
     $('#e-del').onclick = function () {
       var n = S.batches.filter(function (b) { return b.recipeId === id; }).length;
-      box.innerHTML = '<div class="card" role="group" aria-labelledby="e-delq"><p id="e-delq" style="margin:0 0 10px"><b>Delete ' + esc(recipe(id).name) + '?</b> This can\'t be undone in the app.' +
-        (n ? ' Its ' + (n === 1 ? 'logged batch' : n + ' logged batches') + ' will stay on the Batches page.' : '') + '</p>' +
-        '<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" id="e-delno">Keep recipe</button><button class="btn del" id="e-delyes">Yes, delete</button></div></div>';
-      $('#e-delno').onclick = function () { drawDelete(id); $('#e-del').focus(); };
-      $('#e-delyes').onclick = function () { deleteRecipe(id); draft = null; go('recipes'); };
-      $('#e-delno').focus();
-      box.scrollIntoView({ block: 'center' });
+      askDelete(box, recipe(id).name, n ? 'Its ' + (n === 1 ? 'logged batch' : n + ' logged batches') + ' will stay on the Batches page.' : '', 'Keep recipe',
+        function () { drawDelete(id); $('#e-del').focus(); },
+        function () { deleteRecipe(id); draft = null; go('recipes'); });
     };
+  }
+  // The "Delete X?" question, drawn in box.
+  function askDelete(box, name, detail, keepText, onKeep, onDelete) {
+    box.innerHTML = '<div class="card" role="group" aria-labelledby="delq"><p id="delq" style="margin:0 0 10px"><b>Delete ' + esc(name) + '?</b> This can\'t be undone in the app.' + (detail ? ' ' + esc(detail) : '') + '</p>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn" data-keep>' + esc(keepText) + '</button><button class="btn del" data-yes>Yes, delete</button></div></div>';
+    $('[data-keep]', box).onclick = onKeep;
+    $('[data-yes]', box).onclick = onDelete;
+    $('[data-keep]', box).focus();
+    box.scrollIntoView({ block: 'center' });
   }
 
   function typeahead(input, items, onPick) {
@@ -498,8 +522,10 @@
       $('.x', row).onclick = function () { d.oils.splice(i, 1); drawOils(); live(); };
     });
   }
-  var ADD_UNITS = ['oz', 'g', 'tsp', 'Tbsp'];
-  // Starting amount (per lb of oils) and note filled in when one of these is picked, matched by name.
+  var ADD_UNITS = ['oz', 'g', 'tsp', 'Tbsp', 'cup', 'fl oz'];
+  function unitOptions(cur) { return ADD_UNITS.map(function (u) { return '<option' + (cur === u ? ' selected' : '') + '>' + u + '</option>'; }).join(''); }
+  // Starting amount (per lb of oils) and note filled in when one of these is picked, matched by name,
+  // unless the additive has its own usual amount and note, set on its page.
   // Sodium lactate: brambleberry.com and nurturehandmade.com, for the 60% liquid.
   // Colloidal oatmeal: common 1 Tbsp per lb, elsieorganics.com and lovinsoap.com.
   // Kaolin: 1 tsp per lb, wholesalesuppliesplus.com; water per tsp of clay, brambleberry.com.
@@ -508,32 +534,38 @@
     { match: /colloidal\s+oat/i, rate: 1, rateUnit: 'Tbsp', instructions: 'Mix in oils before Lye.' },
     { match: /kaolin/i, rate: 1, rateUnit: 'tsp', instructions: 'Mix with 1 Tbsp distilled water per 1 tsp clay. Add at light trace.' }
   ];
+  function usualUse(x) {
+    if (x.useUnit) return { rate: x.useAmt == null ? '' : x.useAmt, rateUnit: x.useUnit === 'none' ? '' : x.useUnit, instructions: x.useNote || '' };
+    return ADD_DEFAULTS.filter(function (y) { return y.match.test(x.name); })[0] || null;
+  }
   // Fills only what the person hasn't typed. a.auto remembers what was filled in, so picking
   // a different additive swaps it out but never replaces the person's own amount or note.
-  function fillAddDefaults(a, name) {
-    var def = ADD_DEFAULTS.filter(function (x) { return x.match.test(name); })[0], was = a.auto || {};
+  function fillAddDefaults(a) {
+    var def = usualUse(additive(a.addId)), was = a.auto || {};
     var ownRate = a.rate !== '' && !(a.rate === was.rate && a.rateUnit === was.rateUnit);
     var ownNote = a.instructions !== '' && a.instructions !== was.instructions;
-    if (!ownRate && (def || a.auto)) { a.rate = def ? def.rate : ''; a.rateUnit = def ? def.rateUnit : 'oz'; }
+    if (!ownRate && (def || a.auto)) { a.rate = def ? def.rate : ''; a.rateUnit = (def && def.rateUnit) || setUnit('oz'); }
     if (!ownNote) a.instructions = def ? def.instructions : '';
-    a.auto = def ? { rate: def.rate, rateUnit: def.rateUnit, instructions: def.instructions } : null;
+    a.auto = def ? { rate: def.rate, rateUnit: a.rateUnit, instructions: def.instructions } : null;
   }
   function drawAdds() {
     var d = draft;
     $('#e-adds').innerHTML = d.additives.map(function (a, i) {
       var nm = a.addId ? (additive(a.addId) || {}).name : (a.text || '');
       return '<div class="addblock" data-i="' + i + '"><div class="addrow"><div style="position:relative"><input aria-label="Additive" placeholder="Type to find an additive" value="' + esc(nm) + '"></div>' +
-        '<input aria-label="Amount per lb of oils" type="number" inputmode="decimal" step="any" min="0" value="' + esc(a.rate === '' ? '' : trim(num(a.rate), 4)) + '">' +
-        '<select aria-label="Unit">' + ADD_UNITS.map(function (u) { return '<option' + (a.rateUnit === u ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
-        '<button class="x" aria-label="Remove additive">×</button></div><div class="amt" data-a></div>' +
+        '<input aria-label="Amount" type="number" inputmode="decimal" step="any" min="0" value="' + esc(num(a.rate) > 0 ? trim(num(a.rate), 4) : '') + '">' +
+        '<select aria-label="Unit">' + unitOptions(unitOf(a)) + '</select>' +
+        '<button class="x" aria-label="Remove additive">×</button></div>' +
+        '<select aria-label="How the amount is measured" data-how style="margin-top:6px"><option value="set"' + (isSet(a) ? ' selected' : '') + '>Set amount for this recipe</option><option value="lb"' + (isSet(a) ? '' : ' selected') + '>Amount per lb of oils</option></select><div class="amt" data-a></div>' +
         '<textarea aria-label="Instructions" rows="2" placeholder="Instructions (e.g. add at trace)" style="margin-top:6px;min-height:0">' + esc(a.instructions) + '</textarea></div>';
-    }).join('') + (d.additives.length ? '<p class="lbl" style="margin:-4px 0 8px">Amounts are per lb of oils, so they scale with the batch.</p>' : '');
+    }).join('') + (d.additives.length ? '<p class="lbl" style="margin:-4px 0 8px">A set amount shows on the recipe as you type it. An amount per lb of oils changes with the batch size. Leave the amount empty to show only the note.</p>' : '');
     $$('#e-adds .addblock').forEach(function (blk) {
       var i = +blk.dataset.i, ins = $$('input', blk);
-      typeahead(ins[0], S.additives.map(function (a) { return { id: a.id, name: a.name }; }), function (it) { d.additives[i].addId = it.id; fillAddDefaults(d.additives[i], it.name); drawAdds(); live(); });
+      typeahead(ins[0], S.additives.map(function (a) { return { id: a.id, name: a.name }; }), function (it) { d.additives[i].addId = it.id; fillAddDefaults(d.additives[i]); drawAdds(); live(); });
       ins[0].addEventListener('input', function () { d.additives[i].addId = null; d.additives[i].text = this.value; live(); });
       ins[1].oninput = function () { d.additives[i].rate = this.value; live(); };
-      $('select', blk).onchange = function () { d.additives[i].rateUnit = this.value; live(); };
+      var us = $('select[aria-label="Unit"]', blk), how = $('[data-how]', blk);
+      us.onchange = how.onchange = function () { d.additives[i].rateUnit = how.value === 'set' ? setUnit(us.value) : us.value; live(); };
       $('textarea', blk).oninput = function () { d.additives[i].instructions = this.value; };
       $('.x', blk).onclick = function () { d.additives.splice(i, 1); drawAdds(); live(); };
     });
@@ -550,7 +582,7 @@
     });
     $$('#e-adds .addblock').forEach(function (blk, i) {
       var a = d.additives[i];
-      $('[data-a]', blk).textContent = a.addId && num(a.rate) > 0 ? (W > 0 ? 'This batch: ' + addAmount(a, W).text : 'Enter the total oil weight to see the amount.') : '';
+      $('[data-a]', blk).textContent = a.addId && num(a.rate) > 0 ? (isSet(a) ? 'Shows on the recipe as ' + addAmount(a, W).text : W > 0 ? 'This batch: ' + addAmount(a, W).text : 'Enter the total oil weight to see the amount.') : '';
     });
     $('#e-kohnote').innerHTML = d.lyeType !== 'NaOH' ? '<div class="note">' + LYE_NAMES[d.lyeType] + ' amounts are not yet checked against a SoapCalc printout.</div>' : '';
     var c = E.calculate(engineInput({ oils: d.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; }), lyeType: d.lyeType, superfat: d.superfat, waterRatio: d.waterRatio, fragranceRatio: d.fragranceRatio }, W));
@@ -560,6 +592,7 @@
     $('#e-q').innerHTML = c.oilWeights.length ? qualitiesBlock(c) : '<span class="muted">Qualities show here as you add oils.</span>';
     var msgs = [];
     if (!d.name.trim()) msgs.push('Add a name.');
+    else if (d.copyFrom && recipe(d.copyFrom) && d.name.trim() === recipe(d.copyFrom).name.trim()) msgs.push('Give the copy its own name.');
     if (Math.abs(total - 100) > 0.001) msgs.push('Oils must add up to 100%.');
     if (d.oils.some(function (l) { return !l.oilId; })) msgs.push('Pick each oil from the list.');
     if (!(W > 0)) msgs.push('Enter the oil weight.');
@@ -748,22 +781,78 @@
   /* ---------- additives ---------- */
   function renderAdditives() {
     var list = S.additives.slice().sort(function (a, b) { return a.name.localeCompare(b.name); });
-    main.innerHTML = '<h1>Additives</h1><div class="topright"><button class="btn p" id="a-new">Add additive</button></div><div class="list">' + list.map(function (a) {
-      return '<a href="#additive-' + esc(a.id) + '"><div class="main"><div>' + esc(a.name) + '</div><div class="sub">' + esc(a.type) + '</div></div><div class="val" style="font-size:14px;text-align:right">' + esc(addCostOz(a) != null ? money(perCostUnit(addCostOz(a))) + ' / ' + S.settings.costUnit : (a.unit === 'fl oz' ? 'by fl oz' : '—')) + '</div></a>';
-    }).join('') + '</div>';
-    $('#a-new').onclick = function () { var a = { id: nextId('AD', S.additives), name: '', type: '', price: null, qty: null, unit: 'oz', isNew: true }; S.additives.push(a); save(); go('additive-' + a.id); };
+    main.innerHTML = '<h1>Additives</h1><div class="topright"><button class="btn p" id="a-new">Add additive</button></div>' + (list.length ? '<div class="list">' + list.map(function (a) {
+      return '<div class="row" data-id="' + esc(a.id) + '"><a class="main" href="#additive-' + esc(a.id) + '" style="padding:0;border:0;min-height:0"><div class="main"><div>' + esc(a.name || 'No name') + '</div><div class="sub">' + esc(a.type) + '</div></div><div class="val" style="font-size:14px;text-align:right">' + esc(addCostOz(a) != null ? money(perCostUnit(addCostOz(a))) + ' / ' + S.settings.costUnit : (a.unit === 'fl oz' ? 'by fl oz' : '—')) + '</div></a>' +
+        '<button class="x" aria-label="Delete ' + esc(a.name || 'additive') + '" title="Delete">×</button></div><div data-ask="' + esc(a.id) + '"></div>';
+    }).join('') + '</div>' : '<div class="empty">No additives yet.</div>');
+    $('#a-new').onclick = function () { var a = { id: nextAdditiveId(), name: '', type: '', price: null, qty: null, unit: 'oz', isNew: true }; S.additives.push(a); save(); go('additive-' + a.id); };
+    $$('.list .row').forEach(function (row) {
+      var id = row.dataset.id, x = $('.x', row), box = $('[data-ask="' + id + '"]');
+      x.onclick = function () {
+        $$('[data-ask]').forEach(function (b) { b.innerHTML = ''; });
+        askDeleteAdditive(box, id, function () { box.innerHTML = ''; x.focus(); });
+      };
+    });
+  }
+  // A deleted additive's id stays taken while a recipe or batch still points to it.
+  function nextAdditiveId() {
+    var used = S.additives.slice();
+    S.recipes.concat(S.batches.map(function (b) { return b.snapshot || {}; })).forEach(function (r) { (r.additives || []).forEach(function (a) { used.push({ id: a.addId }); }); });
+    return nextId('AD', used);
+  }
+  function usesAdditive(r, id) { return (r.additives || []).some(function (a) { return a.addId === id; }); }
+  // Pricing reads these three prices by id.
+  var PRICED = { AD001: 'lye', AD002: 'water', AD004: 'fragrance' };
+  function askDeleteAdditive(box, id, onKeep) {
+    var a = additive(id), rs = S.recipes.filter(function (r) { return usesAdditive(r, id); });
+    var detail = (rs.length ? 'It will also be taken out of ' + (rs.length === 1 ? 'this recipe: ' : 'these ' + rs.length + ' recipes: ') + rs.map(function (r) { return r.name; }).join(', ') + '. ' : '') +
+      (S.batches.some(function (b) { return b.snapshot && usesAdditive(b.snapshot, id); }) ? 'Logged batches keep it. ' : '') +
+      (PRICED[id] ? 'Pricing uses its price for ' + PRICED[id] + ', so that cost will be missing. ' : '');
+    askDelete(box, a.name || 'this additive', detail.trim(), 'Keep additive', onKeep, function () { deleteAdditive(id); go('additives'); });
+  }
+  function deleteAdditive(id) {
+    var name = additive(id).name;
+    S.batches.forEach(function (b) { ((b.snapshot && b.snapshot.additives) || []).forEach(function (l) { if (l.addId === id) l.name = name; }); });
+    S.recipes.forEach(function (r) { if (usesAdditive(r, id)) r.additives = r.additives.filter(function (l) { return l.addId !== id; }); });
+    S.additives = S.additives.filter(function (a) { return a.id !== id; });
+    save();
   }
   function renderAdditive(id) {
     var a = additive(id); if (!a) { main.innerHTML = '<div class="empty">Additive not found.</div>'; return; }
     main.innerHTML = '<h1>' + (a.name ? esc(a.name) : 'New additive') + '</h1>' +
       '<div class="card"><div class="f"><label for="a-name">Name</label><input id="a-name" value="' + esc(a.name) + '"></div>' +
       '<div class="f" style="margin:0"><label for="a-type">Type <span class="muted">("Scent" counts for the No scent filter)</span></label><input id="a-type" list="a-types" value="' + esc(a.type) + '"><datalist id="a-types">' + ['Scent', 'Colorant', 'Clay', 'Liquid', 'Additive', 'Lye'].map(function (t) { return '<option value="' + t + '">'; }).join('') + '</datalist></div></div>' +
+      '<div class="card"><h2>Use in recipes</h2><div id="a-use"></div></div>' +
       '<div class="card"><h2>Price</h2>' + priceEditor(a) + '</div>' +
-      '<button class="btn" id="a-back">Back to Additives</button>';
+      '<div id="a-delbox"></div><button class="btn" id="a-back">Back to Additives</button> <button class="btn del" id="a-del">Delete additive</button>';
+    drawUsual(a);
+    $('#a-del').onclick = function () { var b = this; b.hidden = true; askDeleteAdditive($('#a-delbox'), id, function () { $('#a-delbox').innerHTML = ''; b.hidden = false; b.focus(); }); };
     $('#a-name').oninput = function () { a.name = this.value; save(); };
     $('#a-type').oninput = function () { a.type = this.value; save(); };
     bindPrice(a, save);
     $('#a-back').onclick = function () { if (a.isNew && !a.name.trim()) S.additives.splice(S.additives.indexOf(a), 1); delete a.isNew; save(); go('additives'); };
+  }
+
+  // Optional usual amount and note, filled in when the additive is picked in a recipe.
+  function drawUsual(a) {
+    if (!canSaveUsual) { $('#a-use').innerHTML = '<p class="muted" style="margin:0;font-size:14px">A usual amount and note can be saved here once the Sheet\'s script is updated. You can already type a set amount or note on each recipe.</p>'; return; }
+    var u = usualUse(a) || { rate: '', rateUnit: '', instructions: '' }, how = !u.rateUnit ? 'none' : isSet(u) ? 'set' : 'lb';
+    $('#a-use').innerHTML = '<div class="f"><label for="u-how">Usual amount <span class="muted">(optional)</span></label><select id="u-how">' +
+      [['none', 'None, I enter it on each recipe'], ['set', 'Set amount'], ['lb', 'Amount per lb of oils']].map(function (o) { return '<option value="' + o[0] + '"' + (how === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select></div>' +
+      '<div class="f2 f" id="u-row"><div><label for="u-amt">Amount</label><input id="u-amt" type="number" inputmode="decimal" step="any" min="0" value="' + esc(num(u.rate) > 0 ? trim(num(u.rate), 4) : '') + '"></div>' +
+      '<div><label for="u-unit">Unit</label><select id="u-unit">' + unitOptions(unitOf(u)) + '</select></div></div>' +
+      '<div class="f"><label for="u-note">Note <span class="muted">(optional)</span></label><textarea id="u-note" rows="2" style="min-height:0" placeholder="e.g. Add at trace">' + esc(u.instructions) + '</textarea></div>' +
+      '<p class="lbl" style="margin:0">Filled in when you add this to a recipe, where you can change it. Saved recipes stay as they are.</p>';
+    function show() { $('#u-row').style.display = $('#u-how').value === 'none' ? 'none' : ''; }
+    function store() {
+      var h = $('#u-how').value, unit = $('#u-unit').value, v = num($('#u-amt').value);
+      a.useUnit = h === 'none' ? 'none' : h === 'set' ? setUnit(unit) : unit;
+      a.useAmt = h !== 'none' && v > 0 ? v : null;
+      a.useNote = $('#u-note').value;
+      show(); save();
+    }
+    $('#u-how').onchange = $('#u-unit').onchange = $('#u-amt').oninput = $('#u-note').oninput = store;
+    show();
   }
 
   /* ---------- packaging ---------- */
@@ -879,8 +968,8 @@
       line('Water (distilled)', fmtW(c.water), addCostOz(additive('AD002')), c.water, 'no price');
       if (c.fragrance > 0) line('Fragrance oil', fmtW(c.fragrance), addCostOz(additive('AD004')), c.fragrance, 'no price');
       (r.additives || []).forEach(function (a) {
-        var d = additive(a.addId) || { name: '?' }, amt = addAmount(a, oilOz);
-        line(d.name, amt.text, addCostOz(d), amt.oz, amt.oz == null ? 'not costed (spoon measure)' : (d.unit === 'fl oz' ? 'bought by fl oz' : 'no price'));
+        var d = addInfo(a), amt = addAmount(a, oilOz);
+        line(d.name, amt.text, addCostOz(d), amt.oz, !amt.text ? 'no amount' : amt.oz == null ? 'not costed (measured by volume)' : (d.unit === 'fl oz' ? 'bought by fl oz' : 'no price'));
       });
       var packRows = [], packPer = 0, packMissing = 0;
       (pack || []).filter(function (x) { return x.packId; }).forEach(function (x) {

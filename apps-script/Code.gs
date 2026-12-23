@@ -139,6 +139,7 @@ function clearTokens() {
 var TEXT_COLS = {
   recipe_id: 1, name: 1, key_phrase: 1, status: 1, lye_type: 1, water_method: 1, weight_unit: 1, notes: 1, created: 1, updated: 1,
   oil_id: 1, additive_id: 1, unit: 1, rate_unit: 1, instructions: 1, type: 1, inci_name: 1, purchase_unit: 1,
+  usual_unit: 1, usual_note: 1,
   mold_id: 1, packaging_id: 1, batch_id: 1, batch_name: 1, recipe_snapshot: 1, channel: 1, key: 1, value: 1
 };
 
@@ -173,6 +174,15 @@ Table.prototype.upsert = function (col, v, fields) {
   Object.keys(fields).forEach(function (k) { r[k] = fields[k]; });
   this.dirty = true;
   return r;
+};
+// Add any of these columns the tab doesn't have yet, after its last column.
+Table.prototype.addColumns = function (names) {
+  var self = this;
+  names.forEach(function (h) {
+    if (self.headers.indexOf(h) >= 0) return;
+    self.headers.push(h);
+    self.sh.getRange(1, self.headers.length).setValue(h);
+  });
 };
 Table.prototype.remove = function (col, v) {
   var n = this.rows.length;
@@ -232,7 +242,8 @@ function loadAll() {
   });
 
   var additives = new Table('Additives').rows.map(function (r) {
-    return { id: s(r.additive_id), name: s(r.name), type: s(r.type), price: n(r.purchase_price), qty: n(r.purchase_qty), unit: s(r.purchase_unit) || 'oz' };
+    return { id: s(r.additive_id), name: s(r.name), type: s(r.type), price: n(r.purchase_price), qty: n(r.purchase_qty), unit: s(r.purchase_unit) || 'oz',
+      useAmt: n(r.usual_amount), useUnit: s(r.usual_unit), useNote: s(r.usual_note) };
   });
 
   var rOils = new Table('RecipeOils').rows, rAdds = new Table('RecipeAdditives').rows;
@@ -245,7 +256,9 @@ function loadAll() {
       oils: rOils.filter(function (l) { return s(l.recipe_id) === id; }).sort(byLine).map(function (l) { return { oilId: s(l.oil_id), pct: n(l.pct) }; }),
       additives: rAdds.filter(function (l) { return s(l.recipe_id) === id; }).sort(byLine).map(function (l) {
         var a = { addId: s(l.additive_id), rateUnit: s(l.rate_unit) || s(l.unit) || 'oz', instructions: s(l.instructions) };
-        if (n(l.rate_per_lb_oils) != null) a.rate = n(l.rate_per_lb_oils); else a.legacyAmount = n(l.amount);
+        if (n(l.rate_per_lb_oils) != null) a.rate = n(l.rate_per_lb_oils); 
+        else if (isSetUnit(a.rateUnit)) a.rate = n(l.amount);
+        else a.legacyAmount = n(l.amount);
         return a;
       })
     };
@@ -290,12 +303,14 @@ function loadAll() {
   };
   var pins = (kv.pinned_recipes || '').split(',').map(function (x) { return x.trim(); }).filter(String);
 
-  return { oils: oils, additives: additives, recipes: recipes, molds: molds, packaging: packaging, batches: batches, pricing: pricing, settings: settings, pins: pins };
+  return { features: { additiveUsual: true }, oils: oils, additives: additives, recipes: recipes, molds: molds, packaging: packaging, batches: batches, pricing: pricing, settings: settings, pins: pins };
 }
 
 function byRecipeLine(a, b) { return s(a.recipe_id) < s(b.recipe_id) ? -1 : s(a.recipe_id) > s(b.recipe_id) ? 1 : byLine(a, b); }
 function byBatchLine(a, b) { return s(a.batch_id) < s(b.batch_id) ? -1 : s(a.batch_id) > s(b.batch_id) ? 1 : byLine(a, b); }
 function byLine(a, b) { return (n(a.line) || 0) - (n(b.line) || 0); }
+// 'set oz' is a set amount for the whole recipe; plain 'oz' is an amount per lb of oils.
+function isSetUnit(u) { return /^set /.test(u || ''); }
 function toOz(v, unit) {
   if (v == null) return null;
   if (unit === 'g') return v / 28.349523125;
@@ -358,12 +373,12 @@ var HANDLERS = {
       RO.rows.push({ recipe_id: id, line: i + 1, oil_id: l.oilId, pct: l.pct }); RO.dirty = true;
     });
     (r.additives || []).forEach(function (a, i) {
-      var weightUnit = a.rateUnit === 'oz' || a.rateUnit === 'g';
+      var fixed = isSetUnit(a.rateUnit);
       RA.rows.push({
         recipe_id: id, line: i + 1, additive_id: a.addId,
-        amount: a.rate != null && r.oilWeightOz ? Math.round(a.rate * r.oilWeightOz / 16 * 10000) / 10000 : '',
-        unit: a.rateUnit, notes: oldNotes[a.addId] || '',
-        rate_per_lb_oils: a.rate, rate_unit: a.rateUnit, instructions: a.instructions || ''
+        amount: a.rate == null ? '' : fixed ? a.rate : r.oilWeightOz ? Math.round(a.rate * r.oilWeightOz / 16 * 10000) / 10000 : '',
+        unit: String(a.rateUnit || '').replace(/^set /, ''), notes: oldNotes[a.addId] || '',
+        rate_per_lb_oils: fixed ? '' : a.rate, rate_unit: a.rateUnit, instructions: a.instructions || ''
       });
       RA.dirty = true;
     });
@@ -373,8 +388,12 @@ var HANDLERS = {
   additives: function (tab, op) {
     var A = tab('Additives');
     if (op.del) { A.remove('additive_id', op.id); return; }
-    var a = op.v;
-    A.upsert('additive_id', op.id, { name: a.name || '', type: a.type || '', purchase_price: a.price == null ? '' : a.price, purchase_qty: a.qty == null ? '' : a.qty, purchase_unit: a.unit || 'oz' });
+    var a = op.v, f = { name: a.name || '', type: a.type || '', purchase_price: a.price == null ? '' : a.price, purchase_qty: a.qty == null ? '' : a.qty, purchase_unit: a.unit || 'oz' };
+    if (a.useUnit !== undefined) {
+      A.addColumns(['usual_amount', 'usual_unit', 'usual_note']);
+      f.usual_amount = a.useAmt == null ? '' : a.useAmt; f.usual_unit = a.useUnit || ''; f.usual_note = a.useNote || '';
+    }
+    A.upsert('additive_id', op.id, f);
   },
 
   oilPrices: function (tab, op) {
