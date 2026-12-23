@@ -470,6 +470,25 @@
     });
   }
   var ADD_UNITS = ['oz', 'g', 'tsp', 'Tbsp'];
+  // Starting amount (per lb of oils) and note filled in when one of these is picked, matched by name.
+  // Sodium lactate: brambleberry.com and nurturehandmade.com, for the 60% liquid.
+  // Colloidal oatmeal: common 1 Tbsp per lb, elsieorganics.com and lovinsoap.com.
+  // Kaolin: 1 tsp per lb, wholesalesuppliesplus.com; water per tsp of clay, brambleberry.com.
+  var ADD_DEFAULTS = [
+    { match: /sodium\s+lactate/i, rate: 1, rateUnit: 'tsp', instructions: 'Add to cooled lye water (about 130°F).' },
+    { match: /colloidal\s+oat/i, rate: 1, rateUnit: 'Tbsp', instructions: 'Stir in at light trace.' },
+    { match: /kaolin/i, rate: 1, rateUnit: 'tsp', instructions: 'Mix with 1 Tbsp distilled water per 1 tsp clay. Add at light trace.' }
+  ];
+  // Fills only what the person hasn't typed. a.auto remembers what was filled in, so picking
+  // a different additive swaps it out but never replaces the person's own amount or note.
+  function fillAddDefaults(a, name) {
+    var def = ADD_DEFAULTS.filter(function (x) { return x.match.test(name); })[0], was = a.auto || {};
+    var ownRate = a.rate !== '' && !(a.rate === was.rate && a.rateUnit === was.rateUnit);
+    var ownNote = a.instructions !== '' && a.instructions !== was.instructions;
+    if (!ownRate && (def || a.auto)) { a.rate = def ? def.rate : ''; a.rateUnit = def ? def.rateUnit : 'oz'; }
+    if (!ownNote) a.instructions = def ? def.instructions : '';
+    a.auto = def ? { rate: def.rate, rateUnit: def.rateUnit, instructions: def.instructions } : null;
+  }
   function drawAdds() {
     var d = draft;
     $('#e-adds').innerHTML = d.additives.map(function (a, i) {
@@ -478,15 +497,15 @@
         '<input aria-label="Amount per lb of oils" type="number" inputmode="decimal" step="any" min="0" value="' + esc(a.rate === '' ? '' : trim(num(a.rate), 4)) + '">' +
         '<select aria-label="Unit">' + ADD_UNITS.map(function (u) { return '<option' + (a.rateUnit === u ? ' selected' : '') + '>' + u + '</option>'; }).join('') + '</select>' +
         '<button class="x" aria-label="Remove additive">×</button></div><div class="amt" data-a></div>' +
-        '<input aria-label="Instructions" placeholder="Instructions (e.g. add at trace)" value="' + esc(a.instructions) + '" style="margin-top:6px"></div>';
+        '<textarea aria-label="Instructions" rows="2" placeholder="Instructions (e.g. add at trace)" style="margin-top:6px;min-height:0">' + esc(a.instructions) + '</textarea></div>';
     }).join('') + (d.additives.length ? '<p class="lbl" style="margin:-4px 0 8px">Amounts are per lb of oils, so they scale with the batch.</p>' : '');
     $$('#e-adds .addblock').forEach(function (blk) {
       var i = +blk.dataset.i, ins = $$('input', blk);
-      typeahead(ins[0], S.additives.map(function (a) { return { id: a.id, name: a.name }; }), function (it) { d.additives[i].addId = it.id; live(); });
+      typeahead(ins[0], S.additives.map(function (a) { return { id: a.id, name: a.name }; }), function (it) { d.additives[i].addId = it.id; fillAddDefaults(d.additives[i], it.name); drawAdds(); live(); });
       ins[0].addEventListener('input', function () { d.additives[i].addId = null; d.additives[i].text = this.value; live(); });
       ins[1].oninput = function () { d.additives[i].rate = this.value; live(); };
       $('select', blk).onchange = function () { d.additives[i].rateUnit = this.value; live(); };
-      ins[2].oninput = function () { d.additives[i].instructions = this.value; };
+      $('textarea', blk).oninput = function () { d.additives[i].instructions = this.value; };
       $('.x', blk).onclick = function () { d.additives.splice(i, 1); drawAdds(); live(); };
     });
   }
@@ -502,7 +521,7 @@
     });
     $$('#e-adds .addblock').forEach(function (blk, i) {
       var a = d.additives[i];
-      $('[data-a]', blk).textContent = a.addId && num(a.rate) > 0 && W > 0 ? 'This batch: ' + addAmount(a, W).text : '';
+      $('[data-a]', blk).textContent = a.addId && num(a.rate) > 0 ? (W > 0 ? 'This batch: ' + addAmount(a, W).text : 'Enter the total oil weight to see the amount.') : '';
     });
     $('#e-kohnote').innerHTML = d.lyeType !== 'NaOH' ? '<div class="note">' + LYE_NAMES[d.lyeType] + ' amounts are not yet checked against a SoapCalc printout.</div>' : '';
     var c = E.calculate(engineInput({ oils: d.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; }), lyeType: d.lyeType, superfat: d.superfat, waterRatio: d.waterRatio, fragranceRatio: d.fragranceRatio }, W));
