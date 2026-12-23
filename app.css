@@ -48,6 +48,7 @@ tr:last-child td{border-bottom:0}
 /* buttons */
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 16px;border-radius:8px;border:1px solid var(--sage-d);background:#fff;color:var(--ink);cursor:pointer;text-decoration:none}
 .btn.p{background:var(--sage-d);color:#fff;border-color:var(--sage-d)}
+.btn.del{color:var(--red);border-color:var(--red)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn.sm{min-height:36px;padding:4px 10px;font-size:14px}
 .tabs4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:0 0 12px}
