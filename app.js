@@ -476,7 +476,7 @@
   // Kaolin: 1 tsp per lb, wholesalesuppliesplus.com; water per tsp of clay, brambleberry.com.
   var ADD_DEFAULTS = [
     { match: /sodium\s+lactate/i, rate: 1, rateUnit: 'tsp', instructions: 'Add to cooled lye water (about 130°F).' },
-    { match: /colloidal\s+oat/i, rate: 1, rateUnit: 'Tbsp', instructions: 'Stir in at light trace.' },
+    { match: /colloidal\s+oat/i, rate: 1, rateUnit: 'Tbsp', instructions: 'Mix in oils before Lye.' },
     { match: /kaolin/i, rate: 1, rateUnit: 'tsp', instructions: 'Mix with 1 Tbsp distilled water per 1 tsp clay. Add at light trace.' }
   ];
   // Fills only what the person hasn't typed. a.auto remembers what was filled in, so picking
