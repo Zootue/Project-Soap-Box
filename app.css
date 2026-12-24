@@ -13,8 +13,12 @@ small,.muted{color:var(--muted)}
 .lbl{font-size:12px;color:var(--muted)}
 
 /* header + menu */
+@font-face{font-family:"Amatic SC";font-weight:700;font-display:block;src:url(fonts/amatic-sc-latin-700-normal.woff2) format("woff2")}
+@font-face{font-family:"Josefin Sans";font-weight:400;font-display:block;src:url(fonts/josefin-sans-latin-400-normal.woff2) format("woff2")}
 header{position:sticky;top:0;z-index:20;background:var(--sage);color:#fff;height:56px;display:grid;grid-template-columns:56px 1fr 56px;align-items:center}
-header .t{text-align:center;font-weight:600;font-size:18px}
+header .t{text-align:center;font:400 18px "Josefin Sans",sans-serif;white-space:nowrap}
+/* Amatic SC has no heavier weight than 700, so an outline thickens it. */
+header .t b{font:700 30px "Amatic SC",sans-serif;letter-spacing:.9px;-webkit-text-stroke:.9px currentColor}
 #menuBtn{width:56px;height:56px;border:0;background:none;color:#fff;font-size:24px;cursor:pointer}
 nav#menu{position:fixed;top:0;left:0;bottom:0;width:260px;background:#fff;z-index:40;transform:translateX(-100%);transition:transform .2s;box-shadow:2px 0 12px rgba(0,0,0,.15);padding-top:8px;overflow-y:auto}
 nav#menu.open{transform:none}
