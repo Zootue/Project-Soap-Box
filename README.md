@@ -1,4 +1,4 @@
-# Soap Kitchen
+# UnFussy Soap Kitchen
 
 A personal soap recipe app: build recipes with live lye, water and bar-quality numbers
 (SoapCalc's method and oil values), search and view recipes, log batches, and price bars.

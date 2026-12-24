@@ -1,6 +1,6 @@
 {
-  "name": "Soap Kitchen",
-  "short_name": "Soap Kitchen",
+  "name": "UnFussy Soap Kitchen",
+  "short_name": "UnFussy Soap",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
