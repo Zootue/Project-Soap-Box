@@ -1,5 +1,5 @@
 /*
- * Soap Kitchen v1.
+ * UnFussy Soap Kitchen v1.
  * Screens for building, finding and viewing soap recipes, logging batches and pricing.
  * Data lives in the Google Sheet "Soap Recipe App Data", reached through the Apps Script
  * backend in apps-script/Code.gs. This device keeps only its sign-in and the last recipe opened.
@@ -1047,7 +1047,7 @@
 
   /* ---------- boot ---------- */
   function start() {
-    $('#menu').innerHTML = '<div class="mh">Soap Kitchen</div>' + MENU.map(function (m) { return '<a href="#' + m[0] + '">' + m[1] + '</a>'; }).join('');
+    $('#menu').innerHTML = '<div class="mh">UnFussy Soap Kitchen</div>' + MENU.map(function (m) { return '<a href="#' + m[0] + '">' + m[1] + '</a>'; }).join('');
     $('#menuBtn').onclick = openMenu; $('#scrim').onclick = closeMenu;
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeMenu(); });
     window.addEventListener('hashchange', route);
