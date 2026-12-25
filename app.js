@@ -339,7 +339,7 @@
   function normalView(r, oilOz) {
     var c = calc(r, oilOz);
     if (!c.ok) return '<div class="card bad">' + c.errors.map(esc).join('<br>') + '</div>';
-    return '<div class="card"><div class="kv">' +
+    return notesCard(r.notes) + '<div class="card"><div class="kv">' +
       '<div>Total oil weight</div><div>' + fmtW(oilOz) + '</div>' +
       '<div>Water as % of oils</div><div>' + trim(c.waterPercentOfOils, 1) + '%</div>' +
       '<div>Superfat</div><div>' + trim(r.superfat, 1) + '%</div>' +
@@ -353,7 +353,7 @@
       '<div>' + lyeLabel(r) + '</div><div>' + fmtW(c.lye) + '</div>' +
       '<div>Fragrance</div><div>' + fmtW(c.fragrance) + '</div>' +
       '<div><b>Soap weight</b> <span class="lbl">before CP cure / HP cook</span></div><div><b>' + fmtW(c.batchWeight) + '</b></div></div></div>' +
-      additivesCard(r, oilOz) + notesCard(r.notes);
+      additivesCard(r, oilOz);
   }
   function additivesCard(r, oilOz) {
     if (!r.additives || !r.additives.length) return '';
@@ -362,6 +362,7 @@
       return '<tr><td>' + esc(addInfo(a).name) + (fixed ? '<div class="lbl">Set amount, not adjusted for this batch size</div>' : '') + (a.instructions ? '<div class="sub muted" style="font-size:13px">' + esc(a.instructions) + '</div>' : '') + '</td><td class="n">' + esc(addAmount(a, oilOz).text) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   }
+  // Shown above the amounts, because a note can change how the amounts are used.
   function notesCard(t) { return t ? '<div class="card"><h2>Notes</h2><div style="white-space:pre-wrap">' + esc(t) + '</div></div>' : ''; }
 
   var QUAL = [['hardness', 'Hardness'], ['cleansing', 'Cleansing'], ['conditioning', 'Conditioning'], ['bubbly', 'Bubbly'], ['creamy', 'Creamy'], ['iodine', 'Iodine'], ['ins', 'INS']];
@@ -375,7 +376,7 @@
   function detailsView(r, oilOz) {
     var c = calc(r, oilOz);
     if (!c.ok) return '<div class="card bad">' + c.errors.map(esc).join('<br>') + '</div>';
-    return '<div class="card"><h2>Summary</h2><div class="kv">' +
+    return notesCard(r.notes) + '<div class="card"><h2>Summary</h2><div class="kv">' +
       '<div>Lye type</div><div>' + LYE_NAMES[r.lyeType] + '</div>' +
       '<div>Total oil weight</div><div>' + fmtW(oilOz) + '</div>' +
       '<div>Water as % of oils</div><div>' + trim(c.waterPercentOfOils, 2) + '%</div>' +
@@ -395,7 +396,7 @@
       '<div class="grid2"><div class="card"><h2>Soap bar quality</h2>' + qualitiesBlock(c) + '</div>' +
       '<div class="card"><h2>Fatty acid profile</h2><div class="kv">' + FA.map(function (f) { return '<div>' + f[1] + '</div><div>' + Math.round(c.fattyAcids[f[0]]) + '</div>'; }).join('') +
       '<div>Saturated : Unsaturated</div><div>' + Math.round(c.satUnsat[0]) + ' : ' + Math.round(c.satUnsat[1]) + '</div></div></div></div>' +
-      '<div style="height:12px"></div>' + additivesCard(r, oilOz) + notesCard(r.notes);
+      '<div style="height:12px"></div>' + additivesCard(r, oilOz);
   }
 
   /* ---------- editor ---------- */
