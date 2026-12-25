@@ -352,7 +352,7 @@
       '<a class="btn" href="#edit-' + esc(id) + '">Edit</a><a class="btn" href="#log-' + esc(id) + '">Log batch</a></div>' +
       (r.keyPhrase ? '<p class="muted" style="margin:-4px 0 10px">' + esc(r.keyPhrase) + '</p>' : '') +
       (r.waterNote ? '<div class="note">' + esc(r.waterNote) + '</div>' : '') +
-      '<div class="topright"><a class="btn sm" href="#copy-' + esc(id) + '">Duplicate recipe</a></div>' +
+      '<div class="topright"><button class="btn sm" id="share">Share PDF</button><a class="btn sm" href="#copy-' + esc(id) + '">Duplicate recipe</a></div>' +
       '<div id="rv"></div>';
     if (embedded) main.insertAdjacentHTML('beforeend', html); else main.innerHTML = html;
     function draw() {
@@ -360,11 +360,77 @@
       $$('.tabs4 [data-m]').forEach(function (b) { b.classList.toggle('on', b.dataset.m === view.mode); });
     }
     $$('.tabs4 [data-m]').forEach(function (b) { b.onclick = function () { view.mode = b.dataset.m; draw(); }; });
+    $('#share').onclick = function () { shareRecipe(r, this); };
     $('#pin').onclick = function () {
       var i = S.pins.indexOf(id); if (i >= 0) S.pins.splice(i, 1); else S.pins.push(id); save();
       this.classList.toggle('on', i < 0); this.setAttribute('aria-pressed', String(i < 0));
     };
     draw();
+  }
+
+  /* ---------- share as PDF ---------- */
+  // Reads the Normal view's cards, so the PDF always says the same as the recipe page.
+  function pdfCards(r) {
+    var box = document.createElement('div');
+    box.innerHTML = normalView(r, r.oilWeightOz);
+    // A cell's own words, its small print, and the lines under it.
+    function cell(el) {
+      var o = { left: '', bold: false, small: '', subs: [], cols: [] };
+      Array.prototype.forEach.call(el.childNodes, function (n) {
+        var t = n.textContent;
+        if (n.nodeName === 'DIV') o.subs.push(t.trim());
+        else if (n.nodeName === 'SPAN') o.small += t;
+        else { if (n.nodeName === 'B') o.bold = true; o.left += t; }
+      });
+      o.left = o.left.trim();
+      return o;
+    }
+    return $$('.card', box).map(function (c) {
+      var h = $('h2', c), kv = $('.kv', c), trs = $$('tr', c), out = { heading: h ? h.textContent : '', rows: [], lines: trs.length > 0 };
+      if (kv) for (var i = 0; i < kv.children.length; i += 2) { var k = cell(kv.children[i]); k.cols = [kv.children[i + 1].textContent]; out.rows.push(k); }
+      trs.forEach(function (tr) { var k = cell(tr.children[0]); k.cols = Array.prototype.slice.call(tr.children, 1).map(function (td) { return td.textContent; }); out.rows.push(k); });
+      if (!kv && !trs.length) out.text = Array.prototype.filter.call(c.children, function (x) { return x !== h; }).map(function (x) { return x.textContent; }).join('\n').trim();
+      return out;
+    });
+  }
+  function loadPdfMaker() {
+    if (window.RecipePdf) return Promise.resolve();
+    return new Promise(function (ok, fail) {
+      var s = document.createElement('script');
+      s.src = 'pdf/recipe-pdf.js'; s.onload = ok; s.onerror = function () { s.remove(); fail(new Error('Could not load the PDF maker.')); };
+      document.head.appendChild(s);
+    });
+  }
+  // Opens the phone's share sheet with the PDF, or downloads it where files can't be shared.
+  function shareRecipe(r, btn) {
+    if (!calc(r).ok) { status('Fix the recipe before sharing it.', true); setTimeout(function () { status(''); }, 5000); return; }
+    var label = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Making PDF…';
+    loadPdfMaker().then(function () { return window.RecipePdf.make({ title: r.name, subtitle: r.keyPhrase, cards: pdfCards(r) }); }).then(function (blob) {
+      var name = (r.name.replace(/[\\\/:*?"<>|#%\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Recipe') + ' - UnFussy Soap Kitchen.pdf';
+      var file = new File([blob], name, { type: 'application/pdf' });
+      btn.disabled = false; btn.textContent = label;
+      if (!(navigator.canShare && navigator.canShare({ files: [file] }))) { download(blob, name); return; }
+      return navigator.share({ files: [file], title: r.name }).catch(function (e) {
+        if (e.name === 'AbortError') return; // closed the share sheet
+        // The phone wants a fresh tap when making the PDF took too long.
+        if (e.name === 'NotAllowedError' && document.contains(btn)) {
+          btn.textContent = 'PDF ready, tap to share';
+          btn.onclick = function () {
+            btn.textContent = label; btn.onclick = function () { shareRecipe(r, btn); };
+            navigator.share({ files: [file], title: r.name }).catch(function (e2) { if (e2.name !== 'AbortError') download(blob, name); });
+          };
+          return;
+        }
+        download(blob, name);
+      });
+    }).catch(function (e) { btn.disabled = false; btn.textContent = label; status(e instanceof TypeError || /load/.test(e.message) ? 'PDF not made. Check your connection and try again.' : 'PDF not made: ' + e.message, true); setTimeout(function () { status(''); }, 5000); });
+  }
+  function download(blob, name) {
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+    status('PDF downloaded.'); setTimeout(function () { status(''); }, 3000);
   }
 
   function cureOf(r) { return r.cureDays != null && r.cureDays >= 0 ? r.cureDays : (S.settings.cureDays || 42); }

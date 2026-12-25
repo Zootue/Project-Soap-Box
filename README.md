@@ -4,6 +4,8 @@ A personal soap recipe app: build recipes with live lye, water and bar-quality n
 (SoapCalc's method and oil values), search and view recipes, log batches, and price bars.
 
 - **Screens:** `index.html`, `app.js`, `app.css`, `calc.js` (calculation engine), `filter.js` (recipe search).
+- **Share PDF:** `pdf/recipe-pdf.js` draws the recipe page's Normal view as a PDF on the device, with jsPDF
+  and the app's fonts (also in `pdf/`). Loaded only when Share PDF is tapped.
 - **Data:** the Google Sheet "Soap Recipe App Data". The app reads and writes it through the
   Apps Script in `apps-script/Code.gs`. Nothing is stored in this repository.
 - **Settings for the screens:** `config.js` holds the Apps Script web app address.
