@@ -162,7 +162,11 @@
       fragranceRatio: r.fragranceRatio || 0
     };
   }
-  function calc(r, oilOz) { return E.calculate(engineInput(r, oilOz == null ? r.oilWeightOz : oilOz)); }
+  // The oils to weigh for a desired total, lowered to make room for the recipe's fragrance.
+  function fitOils(r, desiredOz) { return E.fitOilWeight(engineInput(r, desiredOz), desiredOz); }
+  // oilOz is the oils really weighed (fitOils), never the desired total: lye worked out from the
+  // desired total would be too much for the oils.
+  function calc(r, oilOz) { return E.calculate(engineInput(r, oilOz == null ? fitOils(r, r.oilWeightOz) : oilOz)); }
 
   // Additive amounts. rateUnit 'oz' means rate is per lb of oils; 'set oz' means rate is a set
   // amount for the whole recipe, shown as typed and never scaled.
@@ -369,11 +373,23 @@
 
   function cureOf(r) { return r.cureDays != null && r.cureDays >= 0 ? r.cureDays : (S.settings.cureDays || 42); }
   function lyeLabel(r) { return 'Lye (' + LYE_NAMES[r.lyeType] + ')'; }
-  function normalView(r, oilOz) {
+  // Total oil weight, and the desired total it was lowered from when there is fragrance.
+  function oilTotalRows(desiredOz, oilOz) {
+    var less = desiredOz - oilOz > 1e-9;
+    return (less ? '<div>Desired total oils</div><div>' + fmtW(desiredOz) + '</div>' : '') +
+      '<div>Total oil weight' + (less ? '<div class="lbl">Lowered by ' + fmtW(desiredOz - oilOz) + ' to make room for the fragrance</div>' : '') + '</div><div>' + fmtW(oilOz) + '</div>';
+  }
+  // The two totals behind a recipe or batch page. sizeOz is the desired total, unless made is true:
+  // then it is the oils a batch was really made with, and is never lowered again.
+  function oilTotals(r, sizeOz, made) {
+    return made ? { desired: r.desiredOilOz != null ? r.desiredOilOz : sizeOz, oils: sizeOz } : { desired: sizeOz, oils: fitOils(r, sizeOz) };
+  }
+  function normalView(r, sizeOz, made) {
+    var w = oilTotals(r, sizeOz, made), oilOz = w.oils;
     var c = calc(r, oilOz);
     if (!c.ok) return '<div class="card bad">' + c.errors.map(esc).join('<br>') + '</div>';
     return notesCard(r.notes) + '<div class="card"><div class="kv">' +
-      '<div>Total oil weight</div><div>' + fmtW(oilOz) + '</div>' +
+      oilTotalRows(w.desired, oilOz) +
       '<div>Water as % of oils</div><div>' + trim(c.waterPercentOfOils, 1) + '%</div>' +
       '<div>Superfat</div><div>' + trim(r.superfat, 1) + '%</div>' +
       '<div>Lye concentration</div><div>' + trim(c.lyeConcentration, 1) + '%</div>' +
@@ -384,13 +400,13 @@
       '<div class="card"><table><tbody>' + waterLyeRows(r, c) +
       '<tr><td>Fragrance</td><td class="n">' + fmtW(c.fragrance) + '</td></tr>' +
       '<tr><td><b>Soap weight</b> <span class="lbl">before CP cure / HP cook</span></td><td class="n"><b>' + fmtW(c.batchWeight) + '</b></td></tr></tbody></table></div>' +
-      additivesCard(r, oilOz);
+      additivesCard(r, oilOz, w.desired);
   }
-  function additivesCard(r, oilOz) {
+  function additivesCard(r, oilOz, desiredOz) {
     var list = (r.additives || []).filter(function (a) { return !isPart(a); });
     if (!list.length) return '';
     return '<div class="card"><h2>Additives</h2><table><tbody>' + list.map(function (a) {
-      var fixed = isSet(a) && num(a.rate) > 0 && Math.abs(oilOz - r.oilWeightOz) > 0.001;
+      var fixed = isSet(a) && num(a.rate) > 0 && Math.abs(desiredOz - r.oilWeightOz) > 0.001;
       return '<tr><td>' + esc(addInfo(a).name) + (fixed ? '<div class="lbl">Set amount, not adjusted for this batch size</div>' : '') + (a.instructions ? '<div class="sub muted" style="font-size:13px">' + esc(a.instructions) + '</div>' : '') + '</td><td class="n">' + esc(addAmount(a, oilOz).text) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
   }
@@ -405,12 +421,13 @@
       return '<div>' + q[1] + '</div><div class="r muted">' + rg[0] + '–' + rg[1] + '</div><div class="r' + (out ? ' bad' : '') + '">' + Math.round(v) + '</div>';
     }).join('') + '</div>';
   }
-  function detailsView(r, oilOz) {
+  function detailsView(r, sizeOz, made) {
+    var w = oilTotals(r, sizeOz, made), oilOz = w.oils;
     var c = calc(r, oilOz);
     if (!c.ok) return '<div class="card bad">' + c.errors.map(esc).join('<br>') + '</div>';
     return notesCard(r.notes) + '<div class="card"><h2>Summary</h2><div class="kv">' +
       '<div>Lye type</div><div>' + LYE_NAMES[r.lyeType] + '</div>' +
-      '<div>Total oil weight</div><div>' + fmtW(oilOz) + '</div>' +
+      oilTotalRows(w.desired, oilOz) +
       '<div>Water as % of oils</div><div>' + trim(c.waterPercentOfOils, 2) + '%</div>' +
       '<div>Superfat</div><div>' + trim(r.superfat, 2) + '%</div>' +
       '<div>Lye concentration</div><div>' + trim(c.lyeConcentration, 2) + '%</div>' +
@@ -427,7 +444,7 @@
       '<div class="grid2"><div class="card"><h2>Soap bar quality</h2>' + qualitiesBlock(c) + '</div>' +
       '<div class="card"><h2>Fatty acid profile</h2><div class="kv">' + FA.map(function (f) { return '<div>' + f[1] + '</div><div>' + Math.round(c.fattyAcids[f[0]]) + '</div>'; }).join('') +
       '<div>Saturated : Unsaturated</div><div>' + Math.round(c.satUnsat[0]) + ' : ' + Math.round(c.satUnsat[1]) + '</div></div></div></div>' +
-      '<div style="height:12px"></div>' + additivesCard(r, oilOz);
+      '<div style="height:12px"></div>' + additivesCard(r, oilOz, w.desired);
   }
 
   /* ---------- editor ---------- */
@@ -448,8 +465,8 @@
       (copyFrom ? '<p class="muted" style="margin:-6px 0 12px">A copy of ' + esc(recipe(copyFrom).name) + '. Give it a name and change what you like. The original stays as it is.</p>' : '') +
       '<div class="card"><div class="f"><label for="e-name">Recipe name</label><input id="e-name" value="' + esc(d.name) + '"></div>' +
       '<div class="f" style="margin:0"><label for="e-key">Key phrase <span class="muted">(shows in the Recipes list)</span></label><input id="e-key" value="' + esc(d.keyPhrase) + '" placeholder="e.g. gentle, unscented, for gifts"></div></div>' +
-      '<div class="card"><div class="f2"><div><label for="e-w">Total oil weight (' + U() + ')</label><input id="e-w" type="number" inputmode="decimal" min="0" step="any" value="' + (d.oilWeightOz ? trim(toU(d.oilWeightOz), E.DECIMALS[U()]) : '') + '"></div>' +
-      '<div><label for="e-cure">Cure days</label><input id="e-cure" type="number" inputmode="numeric" min="0" step="1" value="' + esc(d.cureDays) + '"></div></div></div>' +
+      '<div class="card"><div class="f2"><div><label for="e-w">Desired total oils (' + U() + ')</label><input id="e-w" type="number" inputmode="decimal" min="0" step="any" value="' + (d.oilWeightOz ? trim(toU(d.oilWeightOz), E.DECIMALS[U()]) : '') + '"></div>' +
+      '<div><label for="e-cure">Cure days</label><input id="e-cure" type="number" inputmode="numeric" min="0" step="1" value="' + esc(d.cureDays) + '"></div></div><div class="amt" id="e-fit"></div></div>' +
       '<div class="card"><h2>Oils</h2><div id="e-oils"></div><button class="btn sm" id="e-addoil">+ Add oil</button><div class="total" id="e-tot"></div></div>' +
       '<div class="card"><div class="f2 f"><div><label for="e-lye">Lye type</label><select id="e-lye">' + ['NaOH', 'KOH', 'KOH90'].map(function (t) { return '<option value="' + t + '"' + (d.lyeType === t ? ' selected' : '') + '>' + LYE_NAMES[t] + '</option>'; }).join('') + '</select></div>' +
       '<div><label for="e-sf">Superfat %</label><input id="e-sf" type="number" inputmode="decimal" step="any" value="' + esc(d.superfat) + '"></div></div>' +
@@ -645,7 +662,10 @@
     });
   }
   function live() {
-    var d = draft, W = d.oilWeightOz;
+    var d = draft;
+    var rr = { oils: d.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; }), lyeType: d.lyeType, superfat: d.superfat, waterRatio: d.waterRatio, fragranceRatio: d.fragranceRatio };
+    var W = fitOils(rr, d.oilWeightOz);
+    $('#e-fit').textContent = d.oilWeightOz - W > 1e-9 ? 'Oils to weigh: ' + fmtW(W) + '. Every oil is lowered by the same share to make room for the fragrance.' : '';
     var total = d.oils.reduce(function (a, l) { return a + num(l.pct); }, 0);
     var t = $('#e-tot'); t.innerHTML = '<span>Total</span><span>' + trim(total, 2) + '%</span>';
     t.classList.toggle('bad', Math.abs(total - 100) > 0.001);
@@ -654,7 +674,7 @@
       w.textContent = l.oilId ? (W > 0 && num(l.pct) > 0 ? fmtW(W * num(l.pct) / 100) : '') : (l.text ? 'Pick an oil from the list' : '');
       w.classList.toggle('bad', !l.oilId && !!l.text);
     });
-    var c = E.calculate(engineInput({ oils: d.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; }), lyeType: d.lyeType, superfat: d.superfat, waterRatio: d.waterRatio, fragranceRatio: d.fragranceRatio }, W));
+    var c = calc(rr, W);
     var ready = c.lye > 0 && W > 0;
     var partTotal = d.additives.reduce(function (t, a) { return t + (a.addId && isPart(a) ? num(a.rate) : 0); }, 0);
     var tooMuch = d.waterRatio >= MIN_WATER_RATIO && partTotal > d.waterRatio - MIN_WATER_RATIO + 1e-9;
@@ -672,7 +692,7 @@
     $('#e-kohnote').innerHTML = d.lyeType !== 'NaOH' ? '<div class="note">' + LYE_NAMES[d.lyeType] + ' amounts are not yet checked against a SoapCalc printout.</div>' : '';
     var sp = ready ? splitWater({ additives: d.additives.filter(function (a) { return a.addId; }) }, c) : null;
     $('#e-lw').innerHTML = ready ? '<div>Water</div><div>' + fmtW(sp.water) + '</div>' + sp.parts.map(function (x) { return '<div>' + esc(x.name) + '</div><div>' + fmtW(x.oz) + '</div>'; }).join('') + '<div>' + lyeLabel(d) + '</div><div>' + fmtW(c.lye) + '</div><div>Water as % of oils</div><div>' + trim(c.waterPercentOfOils, 1) + '%</div><div>Lye concentration</div><div>' + trim(c.lyeConcentration, 1) + '%</div>' : '<div class="muted">Lye and water show here once oils and weight are in.</div><div></div>';
-    $('#e-frw').textContent = W > 0 && d.fragranceRatio > 0 ? 'Fragrance: ' + fmtW(c.fragrance) : '';
+    $('#e-frw').textContent = W > 0 && d.fragranceRatio > 0 ? 'Fragrance: ' + fmtW(c.fragrance) + ' (' + trim(d.fragranceRatio / 16 * 100, 2) + '% of the oils)' : '';
     $('#e-q').innerHTML = c.oilWeights.length ? qualitiesBlock(c) : '<span class="muted">Qualities show here as you add oils.</span>';
     var msgs = [];
     if (!d.name.trim()) msgs.push('Add a name.');
@@ -705,12 +725,15 @@
   function batchForm(r, old) {
     var recipeRatio = old ? (old.recipeWaterRatio != null ? old.recipeWaterRatio : r.waterRatio) : r.waterRatio;
     var cure = old ? old.cureDays : cureOf(r);
-    var b = old ? { name: old.name || old.recipeName, date: old.date, oilOz: old.oilOz, ratio: r.waterRatio, moldId: old.moldId, bars: old.bars || '', notes: old.notes || '', packaging: JSON.parse(JSON.stringify(old.packaging || [])) }
-      : { name: r.name, date: todayStr(), oilOz: r.oilWeightOz, ratio: r.waterRatio, moldId: '', bars: '', notes: '', packaging: [] };
+    // Batches logged before oils made room for fragrance have no desired total. They keep the oils
+    // they were made with.
+    var made = !!old && r.desiredOilOz == null;
+    var b = old ? { name: old.name || old.recipeName, date: old.date, sizeOz: made ? old.oilOz : r.desiredOilOz, ratio: r.waterRatio, moldId: old.moldId, bars: old.bars || '', notes: old.notes || '', packaging: JSON.parse(JSON.stringify(old.packaging || [])) }
+      : { name: r.name, date: todayStr(), sizeOz: r.oilWeightOz, ratio: r.waterRatio, moldId: '', bars: '', notes: '', packaging: [] };
     main.innerHTML = '<h1>' + (old ? 'Edit batch' : 'Log batch') + '</h1><p class="muted" style="margin:-6px 0 12px">' + esc(r.name) + '</p>' +
       '<div class="card"><div class="f"><label for="b-name">Batch name <span class="muted">(add "test" for a test batch)</span></label><input id="b-name" value="' + esc(b.name) + '"></div>' +
       '<div class="f2 f"><div><label for="b-date">Date made</label><input id="b-date" type="date" value="' + b.date + '"></div>' +
-      '<div><label for="b-w">Batch size (oil weight, ' + U() + ')</label><input id="b-w" type="number" inputmode="decimal" step="any" min="0" value="' + trim(toU(b.oilOz), E.DECIMALS[U()]) + '"></div></div>' +
+      '<div><label for="b-w">Batch size (' + (made ? 'oil weight' : 'desired total oils') + ', ' + U() + ')</label><input id="b-w" type="number" inputmode="decimal" step="any" min="0" value="' + trim(toU(b.sizeOz), E.DECIMALS[U()]) + '"></div></div>' +
       '<div class="f"><label for="b-ratio">Water : lye ratio <span class="muted">(this batch only)</span></label><div style="display:flex;gap:6px;align-items:center"><input id="b-ratio" type="number" inputmode="decimal" step="any" min="0" value="' + trim(b.ratio, 4) + '" style="max-width:110px"><span>: 1</span></div><div class="amt" id="b-rnote"></div></div>' +
       '<div class="f2 f"><div><label for="b-mold">Mold</label><select id="b-mold"><option value="">' + (S.molds.length ? 'Pick a mold' : 'No molds yet') + '</option>' + S.molds.map(function (m) { return '<option value="' + esc(m.id) + '"' + (m.id === b.moldId ? ' selected' : '') + '>' + esc(m.name) + '</option>'; }).join('') + '</select></div>' +
       '<div><label for="b-bars">Number of bars <span class="muted">(or enter after cutting)</span></label><input id="b-bars" type="number" inputmode="numeric" min="0" step="1" value="' + esc(b.bars) + '"></div></div>' +
@@ -726,11 +749,11 @@
       var changed = Math.abs(b.ratio - recipeRatio) > 1e-9, low = b.ratio > 0 && b.ratio < MIN_WATER_RATIO;
       $('#b-rnote').classList.toggle('bad', low);
       $('#b-rnote').textContent = low ? LOW_RATIO : changed ? 'Recipe uses ' + trim(recipeRatio, 2) + ' : 1. The saved recipe will not change.' : '';
-      $('#b-amts').innerHTML = b.oilOz > 0 && b.ratio >= MIN_WATER_RATIO ? normalView(rr, b.oilOz) : '<div class="empty">Enter a batch size and a water : lye ratio of 1 : 1 or more.</div>';
-      $('#b-save').disabled = !(b.date && b.oilOz > 0 && b.ratio >= MIN_WATER_RATIO);
+      $('#b-amts').innerHTML = b.sizeOz > 0 && b.ratio >= MIN_WATER_RATIO ? normalView(rr, b.sizeOz, made) : '<div class="empty">Enter a batch size and a water : lye ratio of 1 : 1 or more.</div>';
+      $('#b-save').disabled = !(b.date && b.sizeOz > 0 && b.ratio >= MIN_WATER_RATIO);
     }
     $('#b-date').oninput = function () { b.date = this.value; draw(); };
-    $('#b-w').oninput = function () { b.oilOz = fromU(num(this.value)); draw(); };
+    $('#b-w').oninput = function () { b.sizeOz = fromU(num(this.value)); draw(); };
     $('#b-name').oninput = function () { b.name = this.value; };
     $('#b-ratio').oninput = function () { b.ratio = num(this.value); draw(); };
     $('#b-mold').onchange = function () {
@@ -743,11 +766,13 @@
     bindPackRows($('#b-pack'), b.packaging, function () { });
     $('#b-cancel').onclick = function () { go(old ? 'batch-' + old.id : 'recipe-' + r.id); };
     $('#b-save').onclick = function () {
-      if (!b.date || !(b.oilOz > 0) || !(b.ratio >= MIN_WATER_RATIO)) return;
+      if (!b.date || !(b.sizeOz > 0) || !(b.ratio >= MIN_WATER_RATIO)) return;
       var snap = JSON.parse(JSON.stringify(r)); snap.waterRatio = b.ratio;
-      var c = calc(snap, b.oilOz), sp = splitWater(snap, c);
+      if (!made) snap.desiredOilOz = b.sizeOz;
+      var oilOz = made ? b.sizeOz : fitOils(snap, b.sizeOz);
+      var c = calc(snap, oilOz), sp = splitWater(snap, c);
       var v = {
-        name: b.name.trim() || (old ? old.recipeName : r.name), date: b.date, oilOz: b.oilOz, moldId: b.moldId, bars: parseInt(b.bars, 10) || 0, notes: b.notes,
+        name: b.name.trim() || (old ? old.recipeName : r.name), date: b.date, oilOz: oilOz, moldId: b.moldId, bars: parseInt(b.bars, 10) || 0, notes: b.notes,
         packaging: b.packaging.filter(function (x) { return x.packId; }),
         snapshot: snap, calculated: { lye: c.lye, water: sp.water, fragrance: c.fragrance }
       };
@@ -808,7 +833,7 @@
     bindPackRows($('#bpk'), b.packaging, save);
     $('#bb').oninput = function () { b.bars = parseInt(this.value, 10) || 0; save(); };
     $('#bcw').oninput = function () { var v = num(this.value); b.curedOz = v > 0 ? fromU(v) : null; save(); };
-    function draw() { $('#rv').innerHTML = mode === 'normal' ? normalView(r, b.oilOz) : detailsView(r, b.oilOz); $$('[data-m]').forEach(function (x) { x.classList.toggle('on', x.dataset.m === mode); }); }
+    function draw() { $('#rv').innerHTML = mode === 'normal' ? normalView(r, b.oilOz, true) : detailsView(r, b.oilOz, true); $$('[data-m]').forEach(function (x) { x.classList.toggle('on', x.dataset.m === mode); }); }
     $$('[data-m]').forEach(function (x) { x.onclick = function () { mode = x.dataset.m; draw(); }; });
     draw();
   }
@@ -1058,7 +1083,7 @@
       var r, oilOz, bars;
       var pack = null;
       if (ps.pick.charAt(0) === 'b') { var b = batch(ps.pick.slice(2)); r = b.snapshot; oilOz = b.oilOz; bars = b.bars; pack = b.packaging || []; }
-      else { r = recipe(ps.pick.slice(2)); oilOz = r && r.oilWeightOz; bars = r && r.bars; }
+      else { r = recipe(ps.pick.slice(2)); oilOz = r && fitOils(r, r.oilWeightOz); bars = r && r.bars; }
       if (!r) { $('#pc').innerHTML = '<div class="empty">Add a recipe first.</div>'; return; }
       if (ps.bars !== '') bars = num(ps.bars);
       var c = calc(r, oilOz), rows = [], total = 0, missing = 0;

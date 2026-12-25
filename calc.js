@@ -105,6 +105,21 @@
     };
   }
 
+  /*
+   * How much oil to weigh so that adding fragrance doesn't make the soap bigger than an unscented
+   * batch of the desired oil weight: oils + lye + fragrance stays the same as oils + lye without it.
+   * Water is left out because it dries off. recipe is the same as for calculate(); its oilWeight is
+   * not used. Pass the result to calculate() as oilWeight, so the lye is worked out from the oils
+   * that are really weighed and the superfat stays as set.
+   */
+  function fitOilWeight(recipe, desired) {
+    var one = {}; Object.keys(recipe).forEach(function (k) { one[k] = recipe[k]; });
+    one.oilWeight = 1;
+    var c = calculate(one);
+    if (!(c.fragrance > 0) || !(c.lye >= 0)) return desired;
+    return desired * (1 + c.lye) / (1 + c.lye + c.fragrance);
+  }
+
   // Weight units. 1 oz = 28.349523125 g and 1 lb = 16 oz, both exact by definition.
   var GRAMS_PER = { g: 1, oz: 28.349523125, lb: 453.59237 };
   function convert(value, from, to) {
@@ -114,7 +129,7 @@
   // Decimal places SoapCalc shows: lb 3, oz 2, g 2
   var DECIMALS = { lb: 3, oz: 2, g: 2 };
 
-  var api = { calculate: calculate, convert: convert, UNITS: ['oz', 'lb', 'g'], DECIMALS: DECIMALS, round: round, RANGES: RANGES, FATTY: FATTY, NAOH_PER_KOH: NAOH_PER_KOH };
+  var api = { calculate: calculate, fitOilWeight: fitOilWeight, convert: convert, UNITS: ['oz', 'lb', 'g'], DECIMALS: DECIMALS, round: round, RANGES: RANGES, FATTY: FATTY, NAOH_PER_KOH: NAOH_PER_KOH };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SoapCalcEngine = api;
 })(this);
