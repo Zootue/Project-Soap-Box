@@ -91,6 +91,7 @@ tr:last-child td{border-bottom:0}
 .oilrow{display:grid;grid-template-columns:minmax(0,1fr) 86px 44px;gap:6px;align-items:start;margin:0 0 8px;position:relative}
 .addrow{display:grid;grid-template-columns:minmax(0,1fr) 76px 84px 44px;gap:6px;align-items:start;position:relative}
 .addblock{border-bottom:1px solid var(--line);padding:0 0 10px;margin:0 0 10px}
+.partlbl{align-self:center;font-size:14px;color:var(--muted)}
 .x{width:44px;height:44px;border:1px solid var(--line);background:#fff;border-radius:8px;cursor:pointer;font-size:18px}
 .amt{font-size:13px;color:var(--muted);margin:2px 0 0 2px}
 .ta{position:absolute;left:0;right:0;top:46px;z-index:10;background:#fff;border:1px solid #cfc7b5;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.12);max-height:260px;overflow-y:auto}

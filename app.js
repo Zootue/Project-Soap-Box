@@ -176,6 +176,39 @@
     if (isSet(a)) return { oz: oz, text: trim(v, 4) + ' ' + u };
     return { oz: oz, text: oz != null ? fmtW(oz) : trim(v, 2) + ' ' + u };
   }
+  // An additive can be part of the recipe's water, such as carrot juice. Its rate is then parts per
+  // 1 part lye, taken out of the water : lye ratio. rateUnit starts with "set " so the Sheet's
+  // script stores the number as typed.
+  var PART_UNIT = 'set lye parts';
+  // Lye needs at least its own weight in plain water to dissolve, so plain water never goes below 1 : 1.
+  var MIN_WATER_RATIO = 1;
+  // Juices, milks and anything typed as a Liquid can stand in for water, so the editor asks about them.
+  function mayBeWater(x) {
+    if (!x || /^(distilled\s+)?water$/i.test(x.name.trim()) || /powder/i.test(x.name)) return false;
+    return /^liquid$/i.test(x.type || '') || /juice|milk/i.test(x.name);
+  }
+  var LOW_RATIO = 'The water : lye ratio can\'t go below 1 : 1.';
+  function isPart(a) { return a.rateUnit === PART_UNIT; }
+  // Splits the recipe's water into plain water and the other liquids. c is calc()'s result. If the ratio
+  // leaves too little room (a batch made with less water), the other liquids shrink, never the plain water.
+  function splitWater(r, c) {
+    var list = (r.additives || []).filter(function (a) { return isPart(a) && num(a.rate) > 0; });
+    var asked = list.reduce(function (t, a) { return t + num(a.rate); }, 0);
+    var room = Math.max(0, c.waterLyeRatio - MIN_WATER_RATIO);
+    var k = asked > room + 1e-9 ? room / asked : 1;
+    var parts = list.map(function (a) { return { a: a, name: addInfo(a).name, oz: c.lye * num(a.rate) * k, reduced: k < 1 }; });
+    return { water: c.water - parts.reduce(function (t, x) { return t + x.oz; }, 0), parts: parts };
+  }
+  // Table rows for water, any liquid that is part of it, and lye, kept together.
+  function waterLyeRows(r, c) {
+    var sp = splitWater(r, c);
+    return '<tr><td>Water</td><td class="n">' + fmtW(sp.water) + '</td></tr>' +
+      sp.parts.map(function (x) {
+        return '<tr><td>' + esc(x.name) + (x.reduced ? '<div class="lbl">Reduced to keep plain water at 1 : 1 with the lye</div>' : '') +
+          (x.a.instructions ? '<div class="muted" style="font-size:13px">' + esc(x.a.instructions) + '</div>' : '') + '</td><td class="n">' + fmtW(x.oz) + '</td></tr>';
+      }).join('') +
+      '<tr><td>' + lyeLabel(r) + '</td><td class="n">' + fmtW(c.lye) + '</td></tr>';
+  }
   function filterShape(r) {
     return {
       name: r.name, key_phrase: r.keyPhrase, notes: r.notes, fragrance_ratio: r.fragranceRatio,
@@ -348,16 +381,15 @@
       '<div class="card"><h2>Oils</h2><table><tbody>' + c.oilWeights.map(function (o) {
         return '<tr><td>' + esc(o.name) + '</td><td class="n">' + trim(o.pct, 2) + '%</td><td class="n">' + fmtW(o.weight) + '</td></tr>';
       }).join('') + '</tbody></table></div>' +
-      '<div class="card"><div class="kv">' +
-      '<div>Water</div><div>' + fmtW(c.water) + '</div>' +
-      '<div>' + lyeLabel(r) + '</div><div>' + fmtW(c.lye) + '</div>' +
-      '<div>Fragrance</div><div>' + fmtW(c.fragrance) + '</div>' +
-      '<div><b>Soap weight</b> <span class="lbl">before CP cure / HP cook</span></div><div><b>' + fmtW(c.batchWeight) + '</b></div></div></div>' +
+      '<div class="card"><table><tbody>' + waterLyeRows(r, c) +
+      '<tr><td>Fragrance</td><td class="n">' + fmtW(c.fragrance) + '</td></tr>' +
+      '<tr><td><b>Soap weight</b> <span class="lbl">before CP cure / HP cook</span></td><td class="n"><b>' + fmtW(c.batchWeight) + '</b></td></tr></tbody></table></div>' +
       additivesCard(r, oilOz);
   }
   function additivesCard(r, oilOz) {
-    if (!r.additives || !r.additives.length) return '';
-    return '<div class="card"><h2>Additives</h2><table><tbody>' + r.additives.map(function (a) {
+    var list = (r.additives || []).filter(function (a) { return !isPart(a); });
+    if (!list.length) return '';
+    return '<div class="card"><h2>Additives</h2><table><tbody>' + list.map(function (a) {
       var fixed = isSet(a) && num(a.rate) > 0 && Math.abs(oilOz - r.oilWeightOz) > 0.001;
       return '<tr><td>' + esc(addInfo(a).name) + (fixed ? '<div class="lbl">Set amount, not adjusted for this batch size</div>' : '') + (a.instructions ? '<div class="sub muted" style="font-size:13px">' + esc(a.instructions) + '</div>' : '') + '</td><td class="n">' + esc(addAmount(a, oilOz).text) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
@@ -385,8 +417,7 @@
       '<div>Water : lye ratio</div><div>' + trim(c.waterLyeRatio, 4) + ' : 1</div>' +
       '<div>Fragrance ratio</div><div>' + trim(r.fragranceRatio || 0, 2) + ' oz per lb</div></div></div>' +
       '<div class="card"><table><tbody>' +
-      '<tr><td>Water</td><td class="n">' + fmtW(c.water) + '</td></tr>' +
-      '<tr><td>' + lyeLabel(r) + '</td><td class="n">' + fmtW(c.lye) + '</td></tr>' +
+      waterLyeRows(r, c) +
       '<tr><td>Oils</td><td class="n">' + fmtW(oilOz) + '</td></tr>' +
       '<tr><td>Fragrance</td><td class="n">' + fmtW(c.fragrance) + '</td></tr>' +
       '<tr><td><b>Soap weight</b> <span class="lbl">before CP cure / HP cook</span></td><td class="n"><b>' + fmtW(c.batchWeight) + '</b></td></tr></tbody></table></div>' +
@@ -549,24 +580,66 @@
     if (!ownNote) a.instructions = def ? def.instructions : '';
     a.auto = def ? { rate: def.rate, rateUnit: a.rateUnit, instructions: def.instructions } : null;
   }
+  // Makes an additive part of the water. It starts with all the water above 1 : 1, less what other
+  // liquids already take.
+  function makePart(a) {
+    var taken = draft.additives.reduce(function (t, x) { return t + (x !== a && isPart(x) ? num(x.rate) : 0); }, 0);
+    a.rate = +trim(Math.max(0, draft.waterRatio - MIN_WATER_RATIO - taken), 4) || '';
+    a.rateUnit = PART_UNIT; a.water = null;
+  }
+  // Asked when a juice or milk is picked, and again when a saved recipe that has one is edited.
+  // Only a newly picked one holds up Save.
+  function waterQuestion(a) {
+    if (!a.addId || isPart(a) || a.water === 'no' || !mayBeWater(additive(a.addId))) return '';
+    return '<div class="note" role="group" aria-label="Is this part of the water?" style="margin:8px 0 0"><b>Is this part of the water?</b><br>Yes takes it out of the water. No adds it on top of the full amount of water.' +
+      '<div class="seg" style="margin-top:8px"><button type="button" class="btn sm" data-water="yes">Yes, part of the water</button><button type="button" class="btn sm" data-water="no">No, add it on top</button></div></div>';
+  }
   function drawAdds() {
     var d = draft;
     $('#e-adds').innerHTML = d.additives.map(function (a, i) {
       var nm = a.addId ? (additive(a.addId) || {}).name : (a.text || '');
       return '<div class="addblock" data-i="' + i + '"><div class="addrow"><div style="position:relative"><input aria-label="Additive" placeholder="Type to find an additive" value="' + esc(nm) + '"></div>' +
         '<input aria-label="Amount" type="number" inputmode="decimal" step="any" min="0" value="' + esc(num(a.rate) > 0 ? trim(num(a.rate), 4) : '') + '">' +
-        '<select aria-label="Unit">' + unitOptions(unitOf(a)) + '</select>' +
+        (isPart(a) ? '<span class="partlbl">part' + (num(a.rate) === 1 ? '' : 's') + '</span>' : '<select aria-label="Unit">' + unitOptions(unitOf(a)) + '</select>') +
         '<button class="x" aria-label="Remove additive">×</button></div>' +
-        '<select aria-label="How the amount is measured" data-how style="margin-top:6px"><option value="set"' + (isSet(a) ? ' selected' : '') + '>Set amount for this recipe</option><option value="lb"' + (isSet(a) ? '' : ' selected') + '>Amount per lb of oils</option></select><div class="amt" data-a></div>' +
+        waterQuestion(a) +
+        '<select aria-label="How the amount is measured" data-how style="margin-top:6px"><option value="set"' + (isSet(a) ? ' selected' : '') + '>Set amount for this recipe</option><option value="lb"' + (isSet(a) ? '' : ' selected') + '>Amount per lb of oils</option><option value="part"' + (isPart(a) ? ' selected' : '') + '>Part of the water (for each 1 part lye)</option></select><div class="amt" data-a></div>' +
         '<textarea aria-label="Instructions" rows="2" placeholder="Instructions (e.g. add at trace)" style="margin-top:6px;min-height:0">' + esc(a.instructions) + '</textarea></div>';
-    }).join('') + (d.additives.length ? '<p class="lbl" style="margin:-4px 0 8px">A set amount shows on the recipe as you type it. An amount per lb of oils changes with the batch size. Leave the amount empty to show only the note.</p>' : '');
+    }).join('') + (d.additives.length ? '<p class="lbl" style="margin:-4px 0 8px">A set amount shows on the recipe as you type it. An amount per lb of oils changes with the batch size. Part of the water is for a liquid that replaces some of the water, such as carrot juice. Leave the amount empty to show only the note.</p>' : '');
     $$('#e-adds .addblock').forEach(function (blk) {
       var i = +blk.dataset.i, ins = $$('input', blk);
-      typeahead(ins[0], S.additives.map(function (a) { return { id: a.id, name: a.name }; }), function (it) { d.additives[i].addId = it.id; fillAddDefaults(d.additives[i]); drawAdds(); live(); });
+      typeahead(ins[0], S.additives.map(function (a) { return { id: a.id, name: a.name }; }), function (it) {
+        var a = d.additives[i], liquid = mayBeWater(additive(it.id));
+        a.addId = it.id;
+        if (isPart(a) && !liquid) { a.rate = ''; a.rateUnit = setUnit('oz'); }
+        fillAddDefaults(a);
+        a.water = liquid && !isPart(a) ? 'ask' : null; // must be answered before Save
+        drawAdds(); live();
+        var yes = $('#e-adds [data-i="' + i + '"] [data-water="yes"]'); if (yes) yes.focus();
+      });
       ins[0].addEventListener('input', function () { d.additives[i].addId = null; d.additives[i].text = this.value; live(); });
       ins[1].oninput = function () { d.additives[i].rate = this.value; live(); };
+      $$('[data-water]', blk).forEach(function (b) {
+        b.onclick = function () {
+          var a = d.additives[i];
+          if (b.dataset.water === 'yes') makePart(a); else a.water = 'no';
+          drawAdds(); live();
+        };
+      });
       var us = $('select[aria-label="Unit"]', blk), how = $('[data-how]', blk);
-      us.onchange = how.onchange = function () { d.additives[i].rateUnit = how.value === 'set' ? setUnit(us.value) : us.value; live(); };
+      if (us) us.onchange = function () { d.additives[i].rateUnit = how.value === 'set' ? setUnit(us.value) : us.value; live(); };
+      how.onchange = function () {
+        var a = d.additives[i], was = isPart(a);
+        if (how.value === 'part') {
+          makePart(a);
+        } else {
+          var u = us ? us.value : 'oz';
+          if (was) { a.rate = ''; a.water = 'no'; }
+          a.rateUnit = how.value === 'set' ? setUnit(u) : u;
+        }
+        if (was || isPart(a)) drawAdds();
+        live();
+      };
       $('textarea', blk).oninput = function () { d.additives[i].instructions = this.value; };
       $('.x', blk).onclick = function () { d.additives.splice(i, 1); drawAdds(); live(); };
     });
@@ -581,14 +654,24 @@
       w.textContent = l.oilId ? (W > 0 && num(l.pct) > 0 ? fmtW(W * num(l.pct) / 100) : '') : (l.text ? 'Pick an oil from the list' : '');
       w.classList.toggle('bad', !l.oilId && !!l.text);
     });
+    var c = E.calculate(engineInput({ oils: d.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; }), lyeType: d.lyeType, superfat: d.superfat, waterRatio: d.waterRatio, fragranceRatio: d.fragranceRatio }, W));
+    var ready = c.lye > 0 && W > 0;
+    var partTotal = d.additives.reduce(function (t, a) { return t + (a.addId && isPart(a) ? num(a.rate) : 0); }, 0);
+    var tooMuch = d.waterRatio >= MIN_WATER_RATIO && partTotal > d.waterRatio - MIN_WATER_RATIO + 1e-9;
     $$('#e-adds .addblock').forEach(function (blk, i) {
       var a = d.additives[i];
+      if (isPart(a)) {
+        var el = $('[data-a]', blk);
+        el.classList.toggle('bad', tooMuch);
+        $('.partlbl', blk).textContent = num(a.rate) === 1 ? 'part' : 'parts';
+        el.textContent = tooMuch ? 'Too much. At ' + trim(d.waterRatio, 2) + ' : 1, only ' + trim(d.waterRatio - MIN_WATER_RATIO, 2) + ' of the water can be another liquid.' : ready && num(a.rate) > 0 ? 'This batch: ' + fmtW(c.lye * num(a.rate)) + ', taken out of the water' : '';
+        return;
+      }
       $('[data-a]', blk).textContent = a.addId && num(a.rate) > 0 ? (isSet(a) ? 'Shows on the recipe as ' + addAmount(a, W).text : W > 0 ? 'This batch: ' + addAmount(a, W).text : 'Enter the total oil weight to see the amount.') : '';
     });
     $('#e-kohnote').innerHTML = d.lyeType !== 'NaOH' ? '<div class="note">' + LYE_NAMES[d.lyeType] + ' amounts are not yet checked against a SoapCalc printout.</div>' : '';
-    var c = E.calculate(engineInput({ oils: d.oils.map(function (l) { return { oilId: l.oilId, pct: num(l.pct) }; }), lyeType: d.lyeType, superfat: d.superfat, waterRatio: d.waterRatio, fragranceRatio: d.fragranceRatio }, W));
-    var ready = c.lye > 0 && W > 0;
-    $('#e-lw').innerHTML = ready ? '<div>' + lyeLabel(d) + '</div><div>' + fmtW(c.lye) + '</div><div>Water</div><div>' + fmtW(c.water) + '</div><div>Water as % of oils</div><div>' + trim(c.waterPercentOfOils, 1) + '%</div><div>Lye concentration</div><div>' + trim(c.lyeConcentration, 1) + '%</div>' : '<div class="muted">Lye and water show here once oils and weight are in.</div><div></div>';
+    var sp = ready ? splitWater({ additives: d.additives.filter(function (a) { return a.addId; }) }, c) : null;
+    $('#e-lw').innerHTML = ready ? '<div>Water</div><div>' + fmtW(sp.water) + '</div>' + sp.parts.map(function (x) { return '<div>' + esc(x.name) + '</div><div>' + fmtW(x.oz) + '</div>'; }).join('') + '<div>' + lyeLabel(d) + '</div><div>' + fmtW(c.lye) + '</div><div>Water as % of oils</div><div>' + trim(c.waterPercentOfOils, 1) + '%</div><div>Lye concentration</div><div>' + trim(c.lyeConcentration, 1) + '%</div>' : '<div class="muted">Lye and water show here once oils and weight are in.</div><div></div>';
     $('#e-frw').textContent = W > 0 && d.fragranceRatio > 0 ? 'Fragrance: ' + fmtW(c.fragrance) : '';
     $('#e-q').innerHTML = c.oilWeights.length ? qualitiesBlock(c) : '<span class="muted">Qualities show here as you add oils.</span>';
     var msgs = [];
@@ -598,6 +681,10 @@
     if (d.oils.some(function (l) { return !l.oilId; })) msgs.push('Pick each oil from the list.');
     if (!(W > 0)) msgs.push('Enter the oil weight.');
     if (!(d.waterRatio > 0)) msgs.push('Enter a water : lye ratio.');
+    else if (d.waterRatio < MIN_WATER_RATIO) msgs.push(LOW_RATIO);
+    else if (d.additives.some(function (a) { return a.addId && a.water === 'ask'; })) msgs.push('Answer "Is this part of the water?"');
+    else if (d.additives.some(function (a) { return a.addId && isPart(a) && !(num(a.rate) > 0); })) msgs.push(d.waterRatio > MIN_WATER_RATIO ? 'Enter how many parts of the water the other liquid is.' : 'Raise the water : lye ratio above 1 : 1 to split the water.');
+    else if (tooMuch) msgs.push('Plain water can\'t go below 1 : 1 with the lye.');
     if (!(d.cureDays >= 0)) msgs.push('Enter cure days.');
     if (!(d.superfat >= -10 && d.superfat <= 50)) msgs.push('Superfat must be −10% to 50%.');
     $('#e-msg').textContent = msgs[0] || '';
@@ -636,10 +723,11 @@
     function draw() {
       $('#b-ready').textContent = b.date ? niceDate(addDays(b.date, cure)) + ' (' + cure + ' days)' : '';
       var rr = JSON.parse(JSON.stringify(r)); rr.waterRatio = b.ratio;
-      var changed = Math.abs(b.ratio - recipeRatio) > 1e-9;
-      $('#b-rnote').textContent = changed ? 'Recipe uses ' + trim(recipeRatio, 2) + ' : 1. The saved recipe will not change.' : '';
-      $('#b-amts').innerHTML = b.oilOz > 0 && b.ratio > 0 ? normalView(rr, b.oilOz) : '<div class="empty">Enter a batch size and water : lye ratio.</div>';
-      $('#b-save').disabled = !(b.date && b.oilOz > 0 && b.ratio > 0);
+      var changed = Math.abs(b.ratio - recipeRatio) > 1e-9, low = b.ratio > 0 && b.ratio < MIN_WATER_RATIO;
+      $('#b-rnote').classList.toggle('bad', low);
+      $('#b-rnote').textContent = low ? LOW_RATIO : changed ? 'Recipe uses ' + trim(recipeRatio, 2) + ' : 1. The saved recipe will not change.' : '';
+      $('#b-amts').innerHTML = b.oilOz > 0 && b.ratio >= MIN_WATER_RATIO ? normalView(rr, b.oilOz) : '<div class="empty">Enter a batch size and a water : lye ratio of 1 : 1 or more.</div>';
+      $('#b-save').disabled = !(b.date && b.oilOz > 0 && b.ratio >= MIN_WATER_RATIO);
     }
     $('#b-date').oninput = function () { b.date = this.value; draw(); };
     $('#b-w').oninput = function () { b.oilOz = fromU(num(this.value)); draw(); };
@@ -655,13 +743,13 @@
     bindPackRows($('#b-pack'), b.packaging, function () { });
     $('#b-cancel').onclick = function () { go(old ? 'batch-' + old.id : 'recipe-' + r.id); };
     $('#b-save').onclick = function () {
-      if (!b.date || !(b.oilOz > 0) || !(b.ratio > 0)) return;
+      if (!b.date || !(b.oilOz > 0) || !(b.ratio >= MIN_WATER_RATIO)) return;
       var snap = JSON.parse(JSON.stringify(r)); snap.waterRatio = b.ratio;
-      var c = calc(snap, b.oilOz);
+      var c = calc(snap, b.oilOz), sp = splitWater(snap, c);
       var v = {
         name: b.name.trim() || (old ? old.recipeName : r.name), date: b.date, oilOz: b.oilOz, moldId: b.moldId, bars: parseInt(b.bars, 10) || 0, notes: b.notes,
         packaging: b.packaging.filter(function (x) { return x.packId; }),
-        snapshot: snap, calculated: { lye: c.lye, water: c.water, fragrance: c.fragrance }
+        snapshot: snap, calculated: { lye: c.lye, water: sp.water, fragrance: c.fragrance }
       };
       if (old) { Object.assign(old, v); save(); go('batch-' + old.id); return; }
       S.batches.push(Object.assign({ id: nextId('B', S.batches), recipeId: r.id, recipeName: r.name, recipeWaterRatio: r.waterRatio, cureDays: cure, status: 'active' }, v));
@@ -982,9 +1070,11 @@
       c.oilWeights.forEach(function (o, i) { var id = r.oils.filter(function (l) { return OIL[l.oilId]; })[i].oilId; var p = oilPrice(id); line(o.name, fmtW(o.weight), oilCostOz(id), o.weight, p.unit === 'fl oz' ? 'by fl oz' : 'no price'); });
       var lyeItem = r.lyeType === 'NaOH' ? additive('AD001') : null;
       line(lyeLabel(r), fmtW(c.lye), addCostOz(lyeItem), c.lye, 'no price');
-      line('Water (distilled)', fmtW(c.water), addCostOz(additive('AD002')), c.water, 'no price');
+      var sp = splitWater(r, c);
+      line('Water (distilled)', fmtW(sp.water), addCostOz(additive('AD002')), sp.water, 'no price');
+      sp.parts.forEach(function (x) { var d = addInfo(x.a); line(d.name, fmtW(x.oz), addCostOz(d), x.oz, d.unit === 'fl oz' ? 'bought by fl oz' : 'no price'); });
       if (c.fragrance > 0) line('Fragrance oil', fmtW(c.fragrance), addCostOz(additive('AD004')), c.fragrance, 'no price');
-      (r.additives || []).forEach(function (a) {
+      (r.additives || []).filter(function (a) { return !isPart(a); }).forEach(function (a) {
         var d = addInfo(a), amt = addAmount(a, oilOz);
         line(d.name, amt.text, addCostOz(d), amt.oz, !amt.text ? 'no amount' : amt.oz == null ? 'not costed (measured by volume)' : (d.unit === 'fl oz' ? 'bought by fl oz' : 'no price'));
       });
@@ -1026,14 +1116,14 @@
       '<div class="f" style="margin:0"><label>Cost unit (cost per …)</label>' + seg('s-c', [['oz', 'oz'], ['lb', 'lb'], ['g', 'g']], st.costUnit) + '</div></div>' +
       '<div class="card"><h2>New recipe defaults</h2><div class="f"><label>Lye type</label>' + seg('s-l', [['NaOH', 'NaOH'], ['KOH', 'KOH'], ['KOH90', '90% KOH']], st.lyeType) + '</div>' +
       '<div class="f2"><div><label for="s-sf">Superfat %</label><input id="s-sf" type="number" inputmode="decimal" step="any" value="' + esc(st.superfat) + '"></div>' +
-      '<div><label for="s-r">Water : lye ratio (: 1)</label><input id="s-r" type="number" inputmode="decimal" step="any" min="0" value="' + esc(st.waterRatio) + '"></div></div>' +
+      '<div><label for="s-r">Water : lye ratio (: 1)</label><input id="s-r" type="number" inputmode="decimal" step="any" min="0" value="' + esc(st.waterRatio) + '"><div class="amt bad" id="s-rmsg"></div></div></div>' +
       '<div class="f2" style="margin-top:12px"><div><label for="s-cd">Cure days</label><input id="s-cd" type="number" inputmode="numeric" min="0" step="1" value="' + esc(st.cureDays) + '"></div><div></div></div></div>' +
       '<div class="card"><button class="btn" id="s-out">Sign out all devices</button><p class="lbl" id="s-outmsg" style="margin:8px 0 0">Every device, this one too, will need the passcode again.</p></div>';
     [['s-w', 'weightUnit'], ['s-c', 'costUnit'], ['s-l', 'lyeType']].forEach(function (p) {
       $$('#' + p[0] + ' [data-v]').forEach(function (b) { b.onclick = function () { st[p[1]] = b.dataset.v; save(); renderSettings(); }; });
     });
     $('#s-sf').oninput = function () { st.superfat = num(this.value); save(); };
-    $('#s-r').oninput = function () { st.waterRatio = num(this.value); save(); };
+    $('#s-r').oninput = function () { var v = num(this.value), low = v < MIN_WATER_RATIO; $('#s-rmsg').textContent = low ? LOW_RATIO + ' Not saved.' : ''; if (!low) { st.waterRatio = v; save(); } };
     $('#s-cd').oninput = function () { st.cureDays = parseInt(this.value, 10) || 0; save(); };
     $('#s-out').onclick = function () {
       var b = this;
