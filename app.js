@@ -84,6 +84,7 @@
       canSaveUsual = !!(d.features && d.features.additiveUsual);
       try { S.lastOpened = localStorage.getItem(LAST_KEY); } catch (e) { S.lastOpened = null; }
       synced = records();
+      if (assignLots()) save();
     });
   }
   function save() {
@@ -139,6 +140,26 @@
   function addInfo(a) { return additive(a.addId) || { name: a.name || '?' }; }
   function mold(id) { return S.molds.filter(function (m) { return m.id === id; })[0]; }
   function batch(id) { return S.batches.filter(function (b) { return b.id === id; })[0]; }
+  // Lot numbers: year-month made, then L and a count that starts over each month (2026-12-L002).
+  // Kept inside the batch's recipe snapshot, which the Sheet's script stores as it is, and never
+  // recounted, so a number written on soap stays with its batch.
+  function lotOf(b) { return (b.snapshot && b.snapshot.lot) || ''; }
+  function nextLot(date) {
+    var pre = date.slice(0, 7) + '-L', n = 0;
+    S.batches.forEach(function (b) { if (lotOf(b).indexOf(pre) === 0) n = Math.max(n, parseInt(lotOf(b).slice(pre.length), 10) || 0); });
+    return pre + String(n + 1).padStart(3, '0');
+  }
+  // A batch keeps its lot number unless its date moves to another month.
+  function lotFor(date, old) { return old && lotOf(old).indexOf(date.slice(0, 7) + '-L') === 0 ? lotOf(old) : nextLot(date); }
+  // Numbers batches logged before lot numbers existed, oldest first. True if any were numbered.
+  function assignLots() {
+    var list = S.batches.filter(function (b) { return b.snapshot && b.date && !lotOf(b); })
+      .sort(function (a, b) { return a.date.localeCompare(b.date) || a.id.localeCompare(b.id); });
+    list.forEach(function (b) { b.snapshot.lot = nextLot(b.date); });
+    return list.length > 0;
+  }
+  // Whole days, 0 or more; null for anything else.
+  function cureDaysOf(v) { return /^\d{1,4}$/.test(String(v).trim()) ? parseInt(v, 10) : null; }
   // Next id in a list, padded like the ids already there (R0001, AD016, …).
   function nextId(prefix, list) {
     var width = 4, n = 0;
@@ -806,19 +827,26 @@
       (S.molds.length ? '' : '<p class="lbl" style="margin:-4px 0 10px">Add molds on the <a href="#molds">Molds</a> page.</p>') +
       '<div class="f" style="margin:0"><label for="b-notes">Notes</label><textarea id="b-notes">' + esc(b.notes) + '</textarea></div></div>' +
       '<div class="card"><h2>Packaging</h2><div id="b-pack"></div></div>' +
-      '<div class="card"><div class="kv"><div>Cure-ready date</div><div id="b-ready"></div></div></div>' +
+      '<div class="card"><div class="f"><label for="b-cure">Days to cure <span class="muted">(this batch only)</span></label><input id="b-cure" type="number" inputmode="numeric" min="0" step="1" value="' + esc(cure) + '" style="max-width:110px"><div class="amt" id="b-cnote"></div></div>' +
+      '<div class="kv"><div>Cure-ready date</div><div id="b-ready"></div><div>Lot number</div><div id="b-lot"></div></div><div class="amt" id="b-lnote"></div></div>' +
       '<p class="lbl">Amounts for this batch</p><div id="b-amts"></div>' +
       '<div class="savebar"><button class="btn" id="b-cancel">Cancel</button><button class="btn p" id="b-save">' + (old ? 'Save changes' : 'Save batch') + '</button></div>';
     function draw() {
-      $('#b-ready').textContent = b.date ? niceDate(addDays(b.date, cure)) + ' (' + cure + ' days)' : '';
+      $('#b-ready').textContent = b.date && cure != null ? niceDate(addDays(b.date, cure)) : '—';
+      $('#b-cnote').classList.toggle('bad', cure == null);
+      $('#b-cnote').textContent = cure == null ? 'Enter a whole number of days.' : cure !== cureOf(r) ? 'Recipe uses ' + cureOf(r) + ' days. The saved recipe will not change.' : '';
+      var lot = b.date ? lotFor(b.date, old) : '';
+      $('#b-lot').textContent = lot || '—';
+      $('#b-lnote').textContent = old && lot && lotOf(old) && lot !== lotOf(old) ? 'Changes from ' + lotOf(old) + ' because the date is now in another month. Update any soap already labeled.' : '';
       var rr = JSON.parse(JSON.stringify(r)); rr.waterRatio = b.ratio;
       var changed = Math.abs(b.ratio - recipeRatio) > 1e-9, low = b.ratio > 0 && b.ratio < MIN_WATER_RATIO;
       $('#b-rnote').classList.toggle('bad', low);
       $('#b-rnote').textContent = low ? LOW_RATIO : changed ? 'Recipe uses ' + trim(recipeRatio, 2) + ' : 1. The saved recipe will not change.' : '';
       $('#b-amts').innerHTML = b.sizeOz > 0 && b.ratio >= MIN_WATER_RATIO ? normalView(rr, b.sizeOz, made) : '<div class="empty">Enter a batch size and a water : lye ratio of 1 : 1 or more.</div>';
-      $('#b-save').disabled = !(b.date && b.sizeOz > 0 && b.ratio >= MIN_WATER_RATIO);
+      $('#b-save').disabled = !(b.date && cure != null && b.sizeOz > 0 && b.ratio >= MIN_WATER_RATIO);
     }
     $('#b-date').oninput = function () { b.date = this.value; draw(); };
+    $('#b-cure').oninput = function () { cure = cureDaysOf(this.value); draw(); };
     $('#b-w').oninput = function () { b.sizeOz = fromU(num(this.value)); draw(); };
     $('#b-name').oninput = function () { b.name = this.value; };
     $('#b-ratio').oninput = function () { b.ratio = num(this.value); draw(); };
@@ -832,18 +860,19 @@
     bindPackRows($('#b-pack'), b.packaging, function () { });
     $('#b-cancel').onclick = function () { go(old ? 'batch-' + old.id : 'recipe-' + r.id); };
     $('#b-save').onclick = function () {
-      if (!b.date || !(b.sizeOz > 0) || !(b.ratio >= MIN_WATER_RATIO)) return;
+      if (!b.date || cure == null || !(b.sizeOz > 0) || !(b.ratio >= MIN_WATER_RATIO)) return;
       var snap = JSON.parse(JSON.stringify(r)); snap.waterRatio = b.ratio;
       if (!made) snap.desiredOilOz = b.sizeOz;
+      snap.lot = lotFor(b.date, old);
       var oilOz = made ? b.sizeOz : fitOils(snap, b.sizeOz);
       var c = calc(snap, oilOz), sp = splitWater(snap, c);
       var v = {
-        name: b.name.trim() || (old ? old.recipeName : r.name), date: b.date, oilOz: oilOz, moldId: b.moldId, bars: parseInt(b.bars, 10) || 0, notes: b.notes,
+        name: b.name.trim() || (old ? old.recipeName : r.name), date: b.date, cureDays: cure, oilOz: oilOz, moldId: b.moldId, bars: parseInt(b.bars, 10) || 0, notes: b.notes,
         packaging: b.packaging.filter(function (x) { return x.packId; }),
         snapshot: snap, calculated: { lye: c.lye, water: sp.water, fragrance: c.fragrance }
       };
       if (old) { Object.assign(old, v); save(); go('batch-' + old.id); return; }
-      S.batches.push(Object.assign({ id: nextId('B', S.batches), recipeId: r.id, recipeName: r.name, recipeWaterRatio: r.waterRatio, cureDays: cure, status: 'active' }, v));
+      S.batches.push(Object.assign({ id: nextId('B', S.batches), recipeId: r.id, recipeName: r.name, recipeWaterRatio: r.waterRatio, status: 'active' }, v));
       save(); go('batches');
     };
     draw();
@@ -851,17 +880,33 @@
 
   /* ---------- batches ---------- */
   var showDone = false;
+  var find = { y: '', m: '' }; // year and month made, for finding done batches
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   function readyDate(b) { return addDays(b.date, b.cureDays); }
   function renderBatches() {
-    main.innerHTML = '<h1>Batches</h1><label class="switch" for="sd"><input id="sd" type="checkbox"' + (showDone ? ' checked' : '') + '> Show done batches</label><div id="bl"></div>';
+    main.innerHTML = '<h1>Batches</h1><div class="card"><h2>Find done batches</h2><div class="f2"><div><label for="fy">Year made</label><select id="fy"></select></div>' +
+      '<div><label for="fm">Month made</label><select id="fm"><option value="">Any month</option>' + MONTHS.map(function (n, i) { var v = ('0' + (i + 1)).slice(-2); return '<option value="' + v + '">' + n + '</option>'; }).join('') + '</select></div></div>' +
+      '<div id="ff" style="display:flex;align-items:center;gap:10px;margin-top:10px"><div id="fr" role="status" style="flex:1"></div><button class="btn sm" id="fc">Clear</button></div></div>' +
+      '<label class="switch" for="sd" id="sdl"><input id="sd" type="checkbox"' + (showDone ? ' checked' : '') + '> Show done batches</label><div id="bl"></div>';
     function draw() {
-      var t = todayStr();
-      var list = S.batches.filter(function (b) { return showDone || b.status !== 'done'; })
-        .sort(function (a, b) { return readyDate(a).localeCompare(readyDate(b)); });
+      var t = todayStr(), finding = !!(find.y || find.m);
+      var years = S.batches.filter(function (b) { return b.status === 'done' && b.date; }).map(function (b) { return b.date.slice(0, 4); }).concat(find.y || [])
+        .filter(function (y, i, all) { return all.indexOf(y) === i; }).sort().reverse();
+      $('#fy').innerHTML = '<option value="">Any year</option>' + years.map(function (y) { return '<option>' + esc(y) + '</option>'; }).join('');
+      $('#fy').value = find.y; $('#fm').value = find.m;
+      // While finding, only done batches from that time show, so the switch has nothing to do.
+      $('#sdl').style.display = finding ? 'none' : ''; $('#ff').style.display = finding ? 'flex' : 'none';
+      var list = S.batches.filter(function (b) {
+        return finding ? b.status === 'done' && (!find.y || b.date.slice(0, 4) === find.y) && (!find.m || b.date.slice(5, 7) === find.m) : showDone || b.status !== 'done';
+      }).sort(finding ? function (a, b) { return b.date.localeCompare(a.date) || lotOf(b).localeCompare(lotOf(a)); }
+        : function (a, b) { return readyDate(a).localeCompare(readyDate(b)); });
+      var when = [find.m && MONTHS[+find.m - 1], find.y].filter(Boolean).join(' ');
+      $('#fr').textContent = finding ? (list.length || 'No') + ' done batch' + (list.length === 1 ? '' : 'es') + ' made in ' + when + (list.length ? '. Tap ' + (list.length === 1 ? 'it' : 'one') + ' to read it.' : '.') : '';
+      if (finding && !list.length) { $('#bl').innerHTML = ''; return; }
       $('#bl').innerHTML = list.length ? '<div class="list">' + list.map(function (b) {
         var done = b.status === 'done', ready = readyDate(b) <= t;
-        return '<div class="row' + (done ? ' done' : '') + '"><a class="main" href="#batch-' + esc(b.id) + '" style="padding:0;border:0;min-height:0;display:block"><div>' + esc(b.name || b.recipeName) + ' ' + (ready && !done ? '<span class="badge">Ready</span>' : '') + '</div>' +
-          '<div class="sub">Made ' + niceDate(b.date) + ' · Ready ' + niceDate(readyDate(b)) + ' · ' + (b.bars ? b.bars + ' bars' : 'bars not entered') + '</div></a>' +
+        return '<div class="row' + (done && !finding ? ' done' : '') + '"><a class="main" href="#batch-' + esc(b.id) + '" style="padding:0;border:0;min-height:0;display:block"><div>' + esc(b.name || b.recipeName) + ' ' + (ready && !done ? '<span class="badge">Ready</span>' : '') + '</div>' +
+          '<div class="sub">' + (lotOf(b) ? 'Lot ' + esc(lotOf(b)) + '<br>' : '') + 'Made ' + niceDate(b.date) + ' · Ready ' + niceDate(readyDate(b)) + ' · ' + (b.bars ? b.bars + ' bars' : 'bars not entered') + '</div></a>' +
           '<button class="btn sm" data-done="' + esc(b.id) + '">' + (done ? 'Undo done' : 'Done') + '</button><button class="x" data-del="' + esc(b.id) + '" aria-label="Delete ' + esc(b.name || b.recipeName) + ', made ' + niceDate(b.date) + '" title="Delete">×</button></div><div data-ask="' + esc(b.id) + '"></div>';
       }).join('') + '</div>' : '<div class="empty">No batches yet. Open a recipe and tap Log batch.</div>';
       $$('[data-done]').forEach(function (btn) { btn.onclick = function () { var b = batch(btn.dataset.done); b.status = b.status === 'done' ? 'active' : 'done'; save(); draw(); }; });
@@ -874,11 +919,15 @@
       });
     }
     $('#sd').onchange = function () { showDone = this.checked; draw(); };
+    $('#fy').onchange = function () { find.y = this.value; draw(); };
+    $('#fm').onchange = function () { find.m = this.value; draw(); };
+    $('#fc').onclick = function () { find.y = find.m = ''; draw(); $('#fy').focus(); };
     draw();
   }
   function askDeleteBatch(box, id, onKeep) {
     var b = batch(id);
-    askDelete(box, b.name || b.recipeName, 'Made ' + niceDate(b.date) + '. Its bar count, weights, notes and packaging go with it.' + (recipe(b.recipeId) ? ' The recipe stays.' : ''), 'Keep batch', onKeep, function () {
+    askDelete(box, b.name || b.recipeName, 'Made ' + niceDate(b.date) + '. Its bar count, weights, notes and packaging go with it.' + (recipe(b.recipeId) ? ' The recipe stays.' : '') +
+      (lotOf(b) ? ' If soap is already labeled ' + lotOf(b) + ', keep the batch and mark it Done instead, because a new batch could get the same lot number.' : ''), 'Keep batch', onKeep, function () {
       S.batches = S.batches.filter(function (x) { return x.id !== id; });
       if (ps.pick === 'b:' + id) ps.pick = '';
       save(); go('batches');
@@ -889,15 +938,18 @@
     var r = b.snapshot, m = mold(b.moldId), mode = 'normal';
     main.innerHTML = '<h1>' + esc(b.name || b.recipeName) + '</h1>' + (b.name && b.name !== b.recipeName ? '<p class="muted" style="margin:-6px 0 12px">Recipe: ' + esc(b.recipeName) + '</p>' : '') +
       '<div class="tabs4" style="grid-template-columns:repeat(3,minmax(0,1fr))"><button class="btn on" data-m="normal">Normal</button><button class="btn" data-m="details">Details</button><a class="btn" href="#editbatch-' + esc(b.id) + '">Edit</a></div>' +
-      '<div class="card"><div class="kv"><div>Date made</div><div>' + niceDate(b.date) + '</div><div>Cure-ready</div><div>' + niceDate(readyDate(b)) + '</div>' +
+      '<div class="card"><div class="kv">' + (lotOf(b) ? '<div>Lot number</div><div><b>' + esc(lotOf(b)) + '</b></div>' : '') + '<div>Date made</div><div>' + niceDate(b.date) + '</div><div>Cure-ready</div><div id="bcr">' + niceDate(readyDate(b)) + '</div>' +
       '<div>Mold</div><div>' + (m ? esc(m.name) : '—') + '</div>' + (b.recipeWaterRatio != null && Math.abs(b.snapshot.waterRatio - b.recipeWaterRatio) > 1e-9 ? '<div>Water : lye <span class="lbl">changed for this batch</span></div><div>' + trim(b.snapshot.waterRatio, 2) + ' : 1 <span class="lbl">(recipe ' + trim(b.recipeWaterRatio, 2) + ')</span></div>' : '') + '</div><div class="f2" style="margin-top:10px"><div><label for="bb">Number of bars</label><input id="bb" type="number" inputmode="numeric" min="0" step="1" value="' + (b.bars || '') + '" placeholder="Enter after cutting"></div>' +
-      '<div><label for="bcw">Cured weight (' + U() + ')</label><input id="bcw" type="number" inputmode="decimal" min="0" step="any" value="' + (b.curedOz ? trim(toU(b.curedOz), E.DECIMALS[U()]) : '') + '" placeholder="Weigh after cure"></div></div>' +
+      '<div><label for="bcw">Cured weight (' + U() + ')</label><input id="bcw" type="number" inputmode="decimal" min="0" step="any" value="' + (b.curedOz ? trim(toU(b.curedOz), E.DECIMALS[U()]) : '') + '" placeholder="Weigh after cure"></div>' +
+      '<div><label for="bcd">Days to cure</label><input id="bcd" type="number" inputmode="numeric" min="0" step="1" value="' + esc(b.cureDays) + '"></div></div>' +
       (b.notes ? '<p style="margin:8px 0 0;white-space:pre-wrap">' + esc(b.notes) + '</p>' : '') + '</div>' +
       '<div class="card"><h2>Packaging</h2><div id="bpk"></div></div><div id="rv"></div><div id="b-delbox"></div><button class="btn del" id="b-del">Delete batch</button>';
     $('#b-del').onclick = function () { var x = this; x.hidden = true; askDeleteBatch($('#b-delbox'), id, function () { $('#b-delbox').innerHTML = ''; x.hidden = false; x.focus(); }); };
     b.packaging = b.packaging || [];
     bindPackRows($('#bpk'), b.packaging, save);
     $('#bb').oninput = function () { b.bars = parseInt(this.value, 10) || 0; save(); };
+    $('#bcd').oninput = function () { var v = cureDaysOf(this.value); if (v == null) return; b.cureDays = v; $('#bcr').textContent = niceDate(readyDate(b)); save(); };
+    $('#bcd').onblur = function () { this.value = b.cureDays; };
     $('#bcw').oninput = function () { var v = num(this.value); b.curedOz = v > 0 ? fromU(v) : null; save(); };
     function draw() { $('#rv').innerHTML = mode === 'normal' ? normalView(r, b.oilOz, true) : detailsView(r, b.oilOz, true); $$('[data-m]').forEach(function (x) { x.classList.toggle('on', x.dataset.m === mode); }); }
     $$('[data-m]').forEach(function (x) { x.onclick = function () { mode = x.dataset.m; draw(); }; });

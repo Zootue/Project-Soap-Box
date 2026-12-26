@@ -29,6 +29,13 @@ When `Code.gs` changes later: **Deploy › Manage deployments** › edit (pencil
 One passcode. A device stays signed in for 30 days. Five wrong tries lock sign-in for
 15 minutes. Settings › **Sign out all devices** (or the Sheet menu) signs every device out.
 
+## Batches
+
+- **Lot number:** year and month made, then a count that starts over each month, such as `2026-12-L002`.
+  Set when a batch is logged and kept from then on; it changes only if the batch's date moves to another
+  month. It is stored as `lot` inside the batch's `recipe_snapshot`, so the Apps Script needs no change.
+- **Days to cure** starts from the recipe and can be changed on each batch without changing the recipe.
+
 ## Sheet rules
 
 Computed columns (an `ARRAYFORMULA` in row 2) are never written by the app.
